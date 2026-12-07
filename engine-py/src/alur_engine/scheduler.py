@@ -14,6 +14,8 @@ from croniter import croniter
 from watchfiles import awatch
 
 from alur_engine.engine import execute
+from alur_engine.events import EventBus
+from alur_engine.knowledge import KnowledgeStore
 from alur_engine.schema import validate
 from alur_engine.store import ID_RE, Store
 
@@ -25,9 +27,17 @@ def _now_iso() -> str:
 class Scheduler:
     """Menjalankan workflow ber-Schedule Trigger secara idempoten dengan async timer & folder watcher."""
 
-    def __init__(self, store: Store, watch_dir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        store: Store,
+        watch_dir: str | Path | None = None,
+        knowledge: KnowledgeStore | None = None,
+        events: EventBus | None = None,
+    ) -> None:
         self._store = store
         self._watch_dir = Path(watch_dir) if watch_dir is not None else None
+        self._knowledge = knowledge
+        self._events = events
         self._jobs: dict[str, tuple[str, asyncio.Task[None]]] = {}
         self._bg_runs: set[asyncio.Task[Any]] = set()
         self._watch_task: asyncio.Task[None] | None = None
@@ -97,7 +107,14 @@ class Scheduler:
             latest = validate(raw)
             if not latest.ok:
                 return
-            exec_res = await execute(self._store, workflow_id, latest, [{"firedAt": _now_iso()}])
+            exec_res = await execute(
+                self._store,
+                workflow_id,
+                latest,
+                [{"firedAt": _now_iso()}],
+                knowledge=self._knowledge,
+                events=self._events,
+            )
             if exec_res["status"] == "failed":
                 print(f'schedule "{workflow_id}": {exec_res.get("error")}', file=sys.stderr)
         except Exception as exc:

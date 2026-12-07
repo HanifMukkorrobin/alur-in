@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import dotenv_values
 
@@ -85,9 +85,14 @@ class Store:
         self.interrupted: list[dict[str, Any]] = []
         for row in interrupted_rows:
             exec_data: dict[str, Any] = json.loads(row["data"])
+            msg = "engine berhenti sebelum Execution selesai"
             exec_data["status"] = "failed"
-            exec_data["error"] = "engine berhenti sebelum Execution selesai"
+            exec_data["error"] = msg
             exec_data["finishedAt"] = _now_iso()
+            for node_run in (exec_data.get("nodes") or {}).values():
+                if isinstance(node_run, dict) and node_run.get("status") == "running":
+                    node_run["status"] = "failed"
+                    node_run["error"] = msg
             self.save_execution(exec_data)
             self.interrupted.append(exec_data)
 
@@ -156,6 +161,18 @@ class Store:
             raise ValueError(f'credential "{name}" tidak ditemukan di environment workflow "{workflow_id}"')
         return val
 
+    def get_shared_credential(self, name: str) -> str:
+        """Baca nilai Credential bersama dari <workflowsDir>/.env."""
+        val = _read_env_file(self._env_file()).get(name)
+        if not val:
+            raise ValueError(f'credential "{name}" tidak ditemukan di workflows/.env')
+        return val
+
+    def list_shared_credentials(self) -> list[dict[str, str]]:
+        """Daftar nama key Credential bersama di <workflowsDir>/.env (tanpa nilai secret)."""
+        shared = _read_env_file(self._env_file())
+        return [{"name": k, "scope": "shared"} for k in sorted(shared)]
+
     def list_credentials(self, workflow_id: str) -> list[dict[str, str]]:
         """Daftar nama key Credential yang tersedia beserta cakupannya (tanpa nilai secret)."""
         shared = _read_env_file(self._env_file())
@@ -187,6 +204,30 @@ class Store:
     def get_execution(self, exec_id: str) -> dict[str, Any] | None:
         row = self._db.execute("SELECT data FROM executions WHERE id = ?", (exec_id,)).fetchone()
         return json.loads(row["data"]) if row is not None else None
+
+    def delete_execution(self, exec_id: str) -> tuple[Literal["deleted", "not_found", "running"], str | None]:
+        row = self._db.execute("SELECT status, workflow_id FROM executions WHERE id = ?", (exec_id,)).fetchone()
+        if row is None:
+            return ("not_found", None)
+        if row["status"] == "running":
+            return ("running", None)
+        removed = self._db.execute(
+            "DELETE FROM executions WHERE id = ? AND status != 'running' RETURNING workflow_id",
+            (exec_id,),
+        ).fetchone()
+        self._db.commit()
+        if removed is None:
+            return ("running", None)
+        return ("deleted", str(removed["workflow_id"]))
+
+    def clear_executions(self, workflow_id: str) -> list[str]:
+        self._check_id(workflow_id)
+        rows = self._db.execute(
+            "DELETE FROM executions WHERE workflow_id = ? AND status IN ('success', 'failed') RETURNING id",
+            (workflow_id,),
+        ).fetchall()
+        self._db.commit()
+        return [str(r["id"]) for r in rows]
 
     def prune_executions(self, days: int) -> int:
         cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="milliseconds").replace("+00:00", "Z")

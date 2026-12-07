@@ -106,7 +106,7 @@ Status saat ini: **Fase 1 (`engine/`), Fase 2 (`editor/`), Fase 3 (Result, Appro
    - Satu string yang seluruhnya berisi satu Expression (mis. `"{{ json.score }}"`) mengembalikan nilai mentah (angka tetap angka, objek tetap objek); jika disisipkan dalam teks, nilai `null`/`undefined` menjadi `""` dan non-string di-`JSON.stringify`.
 
 5. **Di Luar Scope ([SPEC.md](docs/SPEC.md))**:
-   Jangan menambahkan fitur di luar scope tanpa persetujuan eksplisit user. Daftar resmi ada di bagian "Di luar scope" SPEC: multi-user/auth, multi-tenant, queue mode, data binary, sistem plugin node, cycle di graph, eksekusi paralel antar cabang, opsi "continue on error", trigger event, Expression berisi JS, credential store terenkripsi, progres eksekusi live, `typeVersion` node, tool Agent lewat MCP, node lain sebagai tool Agent, mengedit Item saat approval, proteksi tumpang-tindih Schedule, dan AI penyusun workflow. Schedule Trigger dan Agent dengan Tool HTTP **sudah masuk scope** (Fase 3).
+   Jangan menambahkan fitur di luar scope tanpa persetujuan eksplisit user. Daftar resmi ada di bagian "Di luar scope" SPEC: multi-user/auth, multi-tenant, queue mode, data binary, sistem plugin node, cycle di graph, eksekusi paralel antar cabang, opsi "continue on error", trigger event, Expression berisi JS, credential store terenkripsi, `typeVersion` node, tool Agent lewat MCP, node lain sebagai tool Agent, mengedit Item saat approval, proteksi tumpang-tindih Schedule, dan AI penyusun workflow. Schedule Trigger, Agent dengan Tool HTTP, dan live update Execution via WebSocket **sudah masuk scope**.
 
 ---
 
@@ -166,10 +166,12 @@ Gunakan **Bahasa Indonesia** untuk dokumentasi, komentar kode, pesan error valid
 
 **HTTP API Engine (`engine/src/app.ts`)**:
 - `GET /workflows`, `GET /workflows/:id`, `GET /workflows/:id/credentials` (daftar nama key + scope `workflow`/`shared` tanpa nilai), `PUT /workflows/:id` (400 + `{ errors }` jika invalid), `DELETE /workflows/:id` (hapus `<id>.json`, sementara `<id>.env` & riwayat Execution tetap disimpan).
-- `POST /workflows/:id/run` (memvalidasi ulang saat dimuat; bekerja untuk trigger apa pun).
+- `POST /workflows/:id/run` (memvalidasi ulang saat dimuat; bekerja untuk trigger apa pun; `?async=1` langsung membalas `202` dan memancarkan progres lewat `/ws`).
 - `ALL /webhook/:workflowId` (wajib punya `webhookTrigger`, timeout respons `WEBHOOK_TIMEOUT_MS` (default 30 detik) → `504` berisi `{ error, executionId }` sementara Execution tetap berjalan; output 1 Item dibalas sebagai objek, >1 Item sebagai array).
 - `GET /executions?workflowId=&limit=` (`limit` default 100, maks 1000; tidak valid → 400) dan `GET /executions/:id`.
-- `POST /executions/:id/approve` body `{ approved: number[], rejected: number[] }` (400 jika keputusan tidak lengkap, 409 jika Execution bukan `waiting`).
+- `DELETE /executions/:id` (hapus satu Execution `success`/`failed`/`waiting` → `204`, `running` → `409`, tidak ada → `404`) dan `DELETE /executions?workflowId=` (bersihkan `success` & `failed` → `200` `{ deleted }`).
+- `POST /executions/:id/approve` body `{ approved: number[], rejected: number[] }` (400 jika keputusan tidak lengkap, 409 jika Execution bukan `waiting`; mendukung `?async=1`).
+- `WS /ws` untuk live update Execution (`subscribe`/`unsubscribe` per `workflowId`/`executionId`, event `execution.*`, `node.*`, `execution.deleted`, `executions.cleared`) dengan proteksi `Host`, `Origin`, & `ENGINE_API_KEY`.
 - Webhook yang kena Approval membalas `202` + `{ executionId, status: "waiting" }`.
 
 ---

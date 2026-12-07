@@ -3,7 +3,7 @@ import { generateText, isStepCount, jsonSchema, Output, tool, type LanguageModel
 import { createOpenAI } from '@ai-sdk/openai';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { KNOWN_PROVIDERS, type Node, type NodeType, type Tool } from './schema.ts';
+import { KNOWN_PROVIDERS, type HttpTool, type Node, type NodeType } from './schema.ts';
 import { runIsolatedCode } from './code-runner.ts';
 import { assertSafeUrl, envInt, readLimitedText, safeFetch } from './net.ts';
 
@@ -164,10 +164,28 @@ function trackUsage(meta: Record<string, unknown>) {
 }
 
 /** Satu panggilan Tool milik Agent, dicatat di Execution. */
-export type ToolCall = { item: number; name: string; args: unknown; status: number; response: unknown };
+export type ToolCall = { item: number; name: string; args: unknown; status: number; response: unknown; childExecutionId?: string };
+
+/** Hasil eksekusi Sub-Workflow untuk Tool Agent atau ExecuteWorkflow Node. */
+export type SubWorkflowResult = {
+  id: string;
+  status: 'waiting' | 'success' | 'failed';
+  output: Item[];
+  error?: string;
+};
+
+/** Konteks runtime opsional dari engine untuk Node yang memanggil Sub-Workflow atau Knowledge. */
+export type RunContext = {
+  runSubWorkflow: (workflowId: string, items: Item[], itemIndex?: number) => Promise<SubWorkflowResult>;
+  knowledge?: {
+    search: (collection: string, query: string, topK: number) => Promise<unknown>;
+    upsert: (collection: string, docId: string, content: string) => Promise<unknown>;
+    deleteDoc: (collection: string, docId: string) => Promise<unknown>;
+  };
+};
 
 /** Panggil endpoint Tool. Error HTTP/jaringan dikembalikan ke model sebagai hasil, bukan dilempar. */
-async function callTool(t: Tool, args: Record<string, unknown>, item: Item, getCred: GetCredential): Promise<{ status: number; response: unknown }> {
+async function callTool(t: HttpTool, args: Record<string, unknown>, item: Item, getCred: GetCredential): Promise<{ status: number; response: unknown }> {
   try {
     // URL ikut di dalam try: URL tidak valid / diblokir SSRF juga dikembalikan ke model dan tercatat.
     const url = new URL(str(resolve(t.url, item)));
@@ -246,9 +264,10 @@ type Run<T extends NodeType> = (
   items: Item[],
   meta: Record<string, unknown>,
   getCred: GetCredential,
+  ctx?: RunContext,
 ) => Promise<Outputs>;
-// approval ditangani langsung oleh engine karena menghentikan Execution.
-type Runners = { [T in Exclude<NodeType, 'approval'>]: Run<T> };
+// approval dan executeWorkflow ditangani langsung oleh engine karena dapat menghentikan Execution.
+type Runners = { [T in Exclude<NodeType, 'approval' | 'executeWorkflow'>]: Run<T> };
 
 export const runners: Runners = {
   manualTrigger: async (_, items) => ({ main: items }),
@@ -396,10 +415,33 @@ export const runners: Runners = {
     return { main: out };
   },
 
-  async agent(params, items, meta, getCred) {
+  async knowledge(params, items, _meta, _getCred, ctx) {
+    if (!ctx?.knowledge) throw new Error('konteks knowledge tidak tersedia');
+    const out: Item[] = [];
+    for (const item of items) {
+      const collection = str(resolve(params.collection, item)).trim();
+      if (!collection) throw new Error('params.collection tidak boleh kosong');
+      let result: unknown;
+      if (params.operation === 'search') {
+        const query = str(resolve(params.query ?? '', item));
+        result = await ctx.knowledge.search(collection, query, params.topK);
+      } else if (params.operation === 'upsert') {
+        const docId = str(resolve(params.docId ?? '', item)).trim();
+        const content = str(resolve(params.content ?? '', item));
+        result = await ctx.knowledge.upsert(collection, docId, content);
+      } else {
+        const docId = str(resolve(params.docId ?? '', item)).trim();
+        result = await ctx.knowledge.deleteDoc(collection, docId);
+      }
+      out.push({ ...item, [params.field]: result });
+    }
+    return { main: out };
+  },
+
+  async agent(params, items, meta, getCred, ctx) {
     const model = await languageModel(params, getCred);
-    // Cek credential Tool di depan: error di dalam execute ditelan AI SDK dan dikirim ke model.
-    for (const t of params.tools) if (t.credential) getCred(t.credential);
+    // Cek credential Tool HTTP di depan: error di dalam execute ditelan AI SDK dan dikirim ke model.
+    for (const t of params.tools) if (t.kind === 'http' && t.credential) getCred(t.credential);
     const toolCalls: ToolCall[] = [];
     meta.toolCalls = toolCalls; // referensi sama, supaya tetap tercatat walau node gagal di tengah
     const addUsage = trackUsage(meta);
@@ -411,8 +453,56 @@ export const runners: Runners = {
           t.name,
           tool({
             description: t.description,
-            inputSchema: jsonSchema<Record<string, unknown>>(t.inputSchema as object),
+            inputSchema: jsonSchema<Record<string, unknown>>(
+              (t.kind === 'knowledge'
+                ? {
+                    type: 'object',
+                    properties: { query: { type: 'string', description: 'Kata kunci atau pertanyaan pencarian' } },
+                    required: ['query'],
+                  }
+                : t.inputSchema) as object,
+            ),
             execute: async (args) => {
+              if (t.kind === 'knowledge') {
+                let status = 0;
+                let response: unknown;
+                try {
+                  if (!ctx?.knowledge) throw new Error('konteks knowledge tidak tersedia');
+                  const query = str(args?.query ?? '');
+                  response = await ctx.knowledge.search(t.collection, query, t.topK);
+                  status = 200;
+                } catch (e) {
+                  status = 0;
+                  response = { error: (e as Error).message };
+                }
+                toolCalls.push({ item: index, name: t.name, args, status, response });
+                return response;
+              }
+              if (t.kind === 'workflow') {
+                let status = 0;
+                let response: unknown;
+                let childExecutionId: string | undefined;
+                try {
+                  if (!ctx) throw new Error('konteks sub-workflow tidak tersedia');
+                  const child = await ctx.runSubWorkflow(t.workflowId, [toItem(args ?? {})], index);
+                  childExecutionId = child.id;
+                  if (child.status === 'success') {
+                    status = 200;
+                    response = child.output.length === 1 ? child.output[0] : child.output;
+                  } else if (child.status === 'waiting') {
+                    status = 409;
+                    response = { error: `workflow "${t.workflowId}" berhenti menunggu persetujuan`, childExecutionId: child.id };
+                  } else {
+                    status = 0;
+                    response = { error: child.error ?? 'sub-workflow gagal', childExecutionId: child.id };
+                  }
+                } catch (e) {
+                  status = 0;
+                  response = { error: (e as Error).message };
+                }
+                toolCalls.push({ item: index, name: t.name, args, status, response, ...(childExecutionId && { childExecutionId }) });
+                return response;
+              }
               const result = await callTool(t, args ?? {}, item, getCred);
               toolCalls.push({ item: index, name: t.name, args, ...result });
               return result.response;

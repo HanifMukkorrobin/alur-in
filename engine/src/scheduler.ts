@@ -2,13 +2,15 @@ import fs from 'node:fs';
 import { Cron } from 'croner';
 import { validate } from './schema.ts';
 import { execute } from './engine.ts';
+import type { EventBus } from './events.ts';
+import type { KnowledgeStore } from './knowledge.ts';
 import { ID, type Store } from './store.ts';
 
 /**
  * Menjalankan workflow ber-Schedule Trigger. Jadwal yang terlewat saat engine mati tidak disusul,
  * dan Execution yang masih berjalan/menunggu tidak menahan jadwal berikutnya.
  */
-export function createScheduler(store: Store, watchDir?: string) {
+export function createScheduler(store: Store, watchDir?: string, knowledge?: KnowledgeStore, events?: EventBus) {
   const jobs = new Map<string, { job: Cron; spec: string }>();
 
   /** Samakan jadwal satu workflow dengan isi file-nya (baru, berubah, atau dihapus) secara idempoten. */
@@ -35,7 +37,7 @@ export function createScheduler(store: Store, watchDir?: string) {
       try {
         const latest = validate(store.getWorkflow(id));
         if (!latest.ok) return;
-        const exec = await execute(store, id, latest, [{ firedAt: new Date().toISOString() }]);
+        const exec = await execute(store, id, latest, [{ firedAt: new Date().toISOString() }], undefined, undefined, knowledge, events);
         if (exec.status === 'failed') console.error(`schedule "${id}": ${exec.error}`);
       } catch (e) {
         console.error(`schedule "${id}": ${(e as Error).message}`);

@@ -17,9 +17,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from alur_engine.app import create_app
 from alur_engine.engine import notify
+from alur_engine.events import EventBus
+from alur_engine.knowledge import KnowledgeStore, chunk_markdown
 from alur_engine.nodes import ModelTurnResult, providers, resolve
 from alur_engine.scheduler import Scheduler
 from alur_engine.schema import validate
@@ -153,9 +157,9 @@ class _MockModel:
             if idx == 1:
                 raise RuntimeError("provider gagal di Item kedua")
 
-        if kind in ("agent", "agent-loop"):
+        if kind in ("agent", "agent-loop", "agent-q"):
             tool_msg = next((m for m in reversed(messages) if m["role"] == "tool"), None)
-            if kind == "agent" and tool_msg is not None:
+            if kind in ("agent", "agent-q") and tool_msg is not None:
                 resp_json = json.dumps(tool_msg["content"], separators=(",", ":"), ensure_ascii=False)
                 return ModelTurnResult(
                     text=f"jawaban({resp_json})",
@@ -163,8 +167,9 @@ class _MockModel:
                     input_tokens=1,
                     output_tokens=1,
                 )
+            tc_args = {"query": "Bandung"} if kind == "agent-q" else {"kota": "Bandung"}
             return ModelTurnResult(
-                tool_calls=[{"id": f"c{len(messages)}", "name": tool_name, "args": {"kota": "Bandung"}}],
+                tool_calls=[{"id": f"c{len(messages)}", "name": tool_name, "args": tc_args}],
                 finish_reason="tool-calls",
                 input_tokens=1,
                 output_tokens=1,
@@ -1420,7 +1425,7 @@ async def test_perbaikan_bug_expression_if_approval_corrupt_put(env_ctx: dict[st
 def test_paritas_schema_kontrak_dan_workflows_nyata() -> None:
     contract = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     schema_nodes = contract["properties"]["nodes"]["items"]["oneOf"]
-    assert len(schema_nodes) == 11
+    assert len(schema_nodes) == 13
     for wf_path in sorted((REPO_ROOT / "workflows").glob("*.json")):
         res = validate(json.loads(wf_path.read_text(encoding="utf-8")))
         assert res.ok, f"workflow nyata {wf_path.name} gagal validasi: {res}"
@@ -1499,3 +1504,1019 @@ async def test_custom_url_reasoning_dan_sanitasi_output_json(env_ctx: dict[str, 
     finally:
         proxy.shutdown()
         proxy.server_close()
+
+
+# ---------- Fase 7A: Sub-Workflow (executeWorkflow) & Agent Tool workflow ----------
+
+
+async def test_execute_workflow_batch_dan_per_item(env_ctx: dict[str, Any]) -> None:
+    c: httpx.AsyncClient = env_ctx["client"]
+
+    # Mode batch tidak boleh mengisi params.field.
+    assert (
+        await _put(
+            c,
+            "subwf-invalid-field",
+            _single({"id": "x", "type": "executeWorkflow", "params": {"workflowId": "anak", "mode": "batch", "field": "hasil"}}),
+        )
+    ).status_code == 400
+
+    assert (
+        await _put(
+            c,
+            "subwf-anak-batch",
+            {
+                "name": "Anak Batch",
+                "nodes": [
+                    {"id": "m", "type": "manualTrigger", "params": {}},
+                    {"id": "c", "type": "code", "params": {"code": "return items.map((i, idx) => ({ idx, nama: i.nama, ok: true }))"}},
+                    {"id": "r", "type": "result", "params": {}},
+                ],
+                "connections": [{"from": "m", "to": "c"}, {"from": "c", "to": "r"}],
+            },
+        )
+    ).status_code == 200
+
+    assert (
+        await _put(
+            c,
+            "subwf-induk-batch",
+            {
+                "name": "Induk Batch",
+                "nodes": [
+                    {"id": "m", "type": "manualTrigger", "params": {}},
+                    {"id": "sub", "type": "executeWorkflow", "params": {"workflowId": "subwf-anak-batch", "mode": "batch"}},
+                    {"id": "r", "type": "result", "params": {}},
+                ],
+                "connections": [{"from": "m", "to": "sub"}, {"from": "sub", "to": "r"}],
+            },
+        )
+    ).status_code == 200
+
+    batch_exec = await _run(c, "subwf-induk-batch", [{"nama": "Andi"}, {"nama": "Budi"}])
+    assert batch_exec["status"] == "success", batch_exec.get("error")
+    assert batch_exec["output"] == [{"idx": 0, "nama": "Andi", "ok": True}, {"idx": 1, "nama": "Budi", "ok": True}]
+    child_metas = batch_exec["nodes"]["sub"]["meta"]["childExecutions"]
+    assert len(child_metas) == 1
+    assert child_metas[0]["workflowId"] == "subwf-anak-batch"
+    assert child_metas[0]["status"] == "success"
+
+    assert (
+        await _put(
+            c,
+            "subwf-anak-item",
+            {
+                "name": "Anak Item",
+                "nodes": [
+                    {"id": "m", "type": "manualTrigger", "params": {}},
+                    {
+                        "id": "c",
+                        "type": "code",
+                        "params": {
+                            "code": "const n = items[0].n; if (n === 0) return []; if (n === 1) return [{ x: 10 }]; return [{ x: 1 }, { x: 2 }];"
+                        },
+                    },
+                    {"id": "r", "type": "result", "params": {}},
+                ],
+                "connections": [{"from": "m", "to": "c"}, {"from": "c", "to": "r"}],
+            },
+        )
+    ).status_code == 200
+
+    assert (
+        await _put(
+            c,
+            "subwf-induk-peritem-field",
+            _single({"id": "x", "type": "executeWorkflow", "params": {"workflowId": "subwf-anak-item", "mode": "perItem", "field": "sub"}}),
+        )
+    ).status_code == 200
+    per_item_field = await _run(c, "subwf-induk-peritem-field", [{"n": 0}, {"n": 1}, {"n": 2}])
+    assert per_item_field["status"] == "success", per_item_field.get("error")
+    assert per_item_field["output"] == [{"n": 0, "sub": None}, {"n": 1, "sub": {"x": 10}}, {"n": 2, "sub": [{"x": 1}, {"x": 2}]}]
+
+    assert (
+        await _put(
+            c,
+            "subwf-induk-peritem-flat",
+            _single({"id": "x", "type": "executeWorkflow", "params": {"workflowId": "subwf-anak-item", "mode": "perItem"}}),
+        )
+    ).status_code == 200
+    per_item_flat = await _run(c, "subwf-induk-peritem-flat", [{"n": 0}, {"n": 1}, {"n": 2}])
+    assert per_item_flat["status"] == "success", per_item_flat.get("error")
+    assert per_item_flat["output"] == [{"x": 10}, {"x": 1}, {"x": 2}]
+
+
+async def test_execute_workflow_credential_siklus_dan_kedalaman(env_ctx: dict[str, Any]) -> None:
+    c: httpx.AsyncClient = env_ctx["client"]
+    wf_dir: Path = env_ctx["wf_dir"]
+    base_url: str = env_ctx["base_url"]
+    parent_env = wf_dir / "subcred-induk.env"
+    child_env = wf_dir / "subcred-anak.env"
+    parent_env.write_text("RAHASIA_INDUK=p-secret\n", encoding="utf-8")
+    child_env.write_text("RAHASIA_ANAK=c-secret\n", encoding="utf-8")
+    try:
+        assert (
+            await _put(
+                c,
+                "subcred-anak",
+                _single({"id": "x", "type": "httpRequest", "params": {"url": f"{base_url}/auth", "credential": "RAHASIA_ANAK", "credentialHeader": "x-api-key"}}),
+            )
+        ).status_code == 200
+        assert (
+            await _put(c, "subcred-induk", _single({"id": "x", "type": "executeWorkflow", "params": {"workflowId": "subcred-anak"}}))
+        ).status_code == 200
+        ok = await _run(c, "subcred-induk")
+        assert ok["status"] == "success", ok.get("error")
+        assert ok["output"][0]["body"]["apiKey"] == "c-secret"
+
+        assert (
+            await _put(
+                c,
+                "subcred-anak",
+                _single({"id": "x", "type": "httpRequest", "params": {"url": f"{base_url}/auth", "credential": "RAHASIA_INDUK", "credentialHeader": "x-api-key"}}),
+            )
+        ).status_code == 200
+        bocor = await _run(c, "subcred-induk")
+        assert bocor["status"] == "failed"
+        assert "RAHASIA_INDUK" in bocor["error"]
+
+        assert (
+            await _put(c, "siklus-a", _single({"id": "x", "type": "executeWorkflow", "params": {"workflowId": "siklus-b"}}))
+        ).status_code == 200
+        assert (
+            await _put(c, "siklus-b", _single({"id": "x", "type": "executeWorkflow", "params": {"workflowId": "siklus-a"}}))
+        ).status_code == 200
+        siklus = await _run(c, "siklus-a")
+        assert siklus["status"] == "failed"
+        assert "siklus sub-workflow terdeteksi: siklus-a -> siklus-b -> siklus-a" in siklus["error"]
+
+        old_depth = os.environ.get("SUBWORKFLOW_MAX_DEPTH")
+        os.environ["SUBWORKFLOW_MAX_DEPTH"] = "2"
+        try:
+            assert (await _put(c, "depth-3", _single({"id": "x", "type": "code", "params": {"code": "return items"}}))).status_code == 200
+            assert (await _put(c, "depth-2", _single({"id": "x", "type": "executeWorkflow", "params": {"workflowId": "depth-3"}}))).status_code == 200
+            assert (await _put(c, "depth-1", _single({"id": "x", "type": "executeWorkflow", "params": {"workflowId": "depth-2"}}))).status_code == 200
+            depth_res = await _run(c, "depth-1")
+            assert depth_res["status"] == "failed"
+            assert "kedalaman sub-workflow melebihi batas 2" in depth_res["error"]
+        finally:
+            if old_depth is None:
+                os.environ.pop("SUBWORKFLOW_MAX_DEPTH", None)
+            else:
+                os.environ["SUBWORKFLOW_MAX_DEPTH"] = old_depth
+    finally:
+        parent_env.unlink(missing_ok=True)
+        child_env.unlink(missing_ok=True)
+
+
+async def test_execute_workflow_nested_approval_tahan_restart_webhook_peritem_dan_failed() -> None:
+    with tempfile.TemporaryDirectory(prefix="alur-py-nested-") as tmp:
+        wf_dir = Path(tmp) / "workflows"
+        db_path = Path(tmp) / "executions.db"
+        s1 = Store(wf_dir, db_path)
+        a1 = create_app(s1)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=a1), base_url="http://localhost") as c1:
+            assert (
+                await _put(
+                    c1,
+                    "anak-approve",
+                    {
+                        "name": "Anak Approve",
+                        "nodes": [
+                            {"id": "m", "type": "manualTrigger", "params": {}},
+                            {"id": "cek", "type": "approval", "params": {"message": "Setujui {{ json.nama }}?"}},
+                            {"id": "ok", "type": "code", "params": {"code": "return items.map(i => ({ ...i, disetujui: true }))"}},
+                            {"id": "r", "type": "result", "params": {}},
+                        ],
+                        "connections": [
+                            {"from": "m", "to": "cek"},
+                            {"from": "cek", "output": "approved", "to": "ok"},
+                            {"from": "ok", "to": "r"},
+                        ],
+                    },
+                )
+            ).status_code == 200
+            assert (
+                await _put(
+                    c1,
+                    "induk-webhook",
+                    {
+                        "name": "Induk Webhook",
+                        "nodes": [
+                            {"id": "w", "type": "webhookTrigger", "params": {}},
+                            {"id": "sub", "type": "executeWorkflow", "params": {"workflowId": "anak-approve", "mode": "batch"}},
+                            {"id": "akhir", "type": "code", "params": {"code": "return items.map(i => ({ ...i, indukSelesai: true }))"}},
+                            {"id": "r", "type": "result", "params": {}},
+                        ],
+                        "connections": [{"from": "w", "to": "sub"}, {"from": "sub", "to": "akhir"}, {"from": "akhir", "to": "r"}],
+                    },
+                )
+            ).status_code == 200
+
+            wh_res = await c1.post("/webhook/induk-webhook", json={"nama": "Budi"})
+            assert wh_res.status_code == 202
+            wh_json = wh_res.json()
+            assert wh_json["status"] == "waiting"
+
+            parent_waiting = (await c1.get(f'/executions/{wh_json["executionId"]}')).json()
+            assert parent_waiting["status"] == "waiting"
+            assert parent_waiting["nodes"]["sub"]["status"] == "waiting"
+            child_id = parent_waiting["nodes"]["sub"]["meta"]["waitingChildExecutionId"]
+
+            app_parent = await c1.post(f'/executions/{parent_waiting["id"]}/approve', json={"approved": [0], "rejected": []})
+            assert app_parent.status_code == 409
+            assert child_id in app_parent.json()["error"]
+        s1.close()
+
+        # Simulasi restart: buat Store & app baru di atas SQLite yang sama.
+        s2 = Store(wf_dir, db_path)
+        a2 = create_app(s2)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=a2), base_url="http://localhost") as c2:
+            app_child = await c2.post(f"/executions/{child_id}/approve", json={"approved": [0], "rejected": []})
+            assert app_child.status_code == 200
+            assert app_child.json()["status"] == "success"
+
+            parent_done = (await c2.get(f'/executions/{parent_waiting["id"]}')).json()
+            assert parent_done["status"] == "success", parent_done.get("error")
+            assert parent_done["nodes"]["sub"]["status"] == "success"
+            assert parent_done["nodes"]["akhir"]["status"] == "success"
+            assert parent_done["output"][0]["disetujui"] is True
+            assert parent_done["output"][0]["indukSelesai"] is True
+
+            # Mode perItem kena Approval di tiap item secara berurutan.
+            assert (
+                await _put(
+                    c2,
+                    "induk-peritem",
+                    {
+                        "name": "Induk PerItem",
+                        "nodes": [
+                            {"id": "m", "type": "manualTrigger", "params": {}},
+                            {"id": "sub", "type": "executeWorkflow", "params": {"workflowId": "anak-approve", "mode": "perItem", "field": "hasil"}},
+                            {"id": "r", "type": "result", "params": {}},
+                        ],
+                        "connections": [{"from": "m", "to": "sub"}, {"from": "sub", "to": "r"}],
+                    },
+                )
+            ).status_code == 200
+            p0 = await _run(c2, "induk-peritem", [{"nama": "Item0"}, {"nama": "Item1"}])
+            assert p0["status"] == "waiting"
+            c0 = p0["nodes"]["sub"]["meta"]["waitingChildExecutionId"]
+            await c2.post(f"/executions/{c0}/approve", json={"approved": [0], "rejected": []})
+
+            p1 = (await c2.get(f'/executions/{p0["id"]}')).json()
+            assert p1["status"] == "waiting"
+            c1_id = p1["nodes"]["sub"]["meta"]["waitingChildExecutionId"]
+            assert c1_id != c0
+            await c2.post(f"/executions/{c1_id}/approve", json={"approved": [0], "rejected": []})
+
+            p_done = (await c2.get(f'/executions/{p0["id"]}')).json()
+            assert p_done["status"] == "success"
+            assert [o["hasil"]["nama"] for o in p_done["output"]] == ["Item0", "Item1"]
+
+            # Child gagal setelah approve ikut menggagalkan Parent.
+            assert (
+                await _put(
+                    c2,
+                    "anak-gagal-setelah-approve",
+                    {
+                        "name": "Anak Gagal Setelah Approve",
+                        "nodes": [
+                            {"id": "m", "type": "manualTrigger", "params": {}},
+                            {"id": "cek", "type": "approval", "params": {}},
+                            {"id": "bom", "type": "code", "params": {"code": 'throw new Error("meledak setelah approve")'}},
+                        ],
+                        "connections": [{"from": "m", "to": "cek"}, {"from": "cek", "output": "approved", "to": "bom"}],
+                    },
+                )
+            ).status_code == 200
+            assert (
+                await _put(
+                    c2,
+                    "induk-gagal",
+                    {
+                        "name": "Induk Gagal",
+                        "nodes": [
+                            {"id": "m", "type": "manualTrigger", "params": {}},
+                            {"id": "sub", "type": "executeWorkflow", "params": {"workflowId": "anak-gagal-setelah-approve"}},
+                        ],
+                        "connections": [{"from": "m", "to": "sub"}],
+                    },
+                )
+            ).status_code == 200
+            wf_fail = await _run(c2, "induk-gagal")
+            assert wf_fail["status"] == "waiting"
+            fail_child = wf_fail["nodes"]["sub"]["meta"]["waitingChildExecutionId"]
+            await c2.post(f"/executions/{fail_child}/approve", json={"approved": [0], "rejected": []})
+            parent_fail = (await c2.get(f'/executions/{wf_fail["id"]}')).json()
+            assert parent_fail["status"] == "failed"
+            assert "meledak setelah approve" in parent_fail["error"]
+        s2.close()
+
+
+async def test_agent_tool_kind_workflow(env_ctx: dict[str, Any]) -> None:
+    c: httpx.AsyncClient = env_ctx["client"]
+    assert (
+        await _put(
+            c,
+            "tool-wf-sukses",
+            {
+                "name": "Tool Sukses",
+                "nodes": [
+                    {"id": "m", "type": "manualTrigger", "params": {}},
+                    {"id": "c", "type": "code", "params": {"code": "return items.map(i => ({ kota: i.kota, suhu: 27 }))"}},
+                    {"id": "r", "type": "result", "params": {}},
+                ],
+                "connections": [{"from": "m", "to": "c"}, {"from": "c", "to": "r"}],
+            },
+        )
+    ).status_code == 200
+    assert (
+        await _put(
+            c,
+            "agent-wf-ok",
+            {
+                "name": "Agent Tool WF",
+                "nodes": [
+                    {"id": "m", "type": "manualTrigger", "params": {}},
+                    {
+                        "id": "a",
+                        "type": "agent",
+                        "params": {
+                            "provider": "mock",
+                            "model": "agent:cek_cuaca",
+                            "prompt": "cek cuaca",
+                            "tools": [
+                                {
+                                    "kind": "workflow",
+                                    "name": "cek_cuaca",
+                                    "description": "Cek cuaca lewat sub-workflow",
+                                    "inputSchema": {"type": "object", "properties": {"kota": {"type": "string"}}},
+                                    "workflowId": "tool-wf-sukses",
+                                }
+                            ],
+                        },
+                    },
+                ],
+                "connections": [{"from": "m", "to": "a"}],
+            },
+        )
+    ).status_code == 200
+    ok = await _run(c, "agent-wf-ok")
+    assert ok["status"] == "success", ok.get("error")
+    calls = ok["nodes"]["a"]["meta"]["toolCalls"]
+    assert len(calls) == 1
+    assert calls[0]["status"] == 200
+    assert calls[0].get("childExecutionId")
+    assert calls[0]["response"] == {"kota": "Bandung", "suhu": 27}
+    assert '"suhu":27' in ok["output"][0]["llm"].replace(" ", "")
+
+    assert (
+        await _put(
+            c,
+            "tool-wf-waiting",
+            {
+                "name": "Tool Waiting",
+                "nodes": [{"id": "m", "type": "manualTrigger", "params": {}}, {"id": "app", "type": "approval", "params": {}}],
+                "connections": [{"from": "m", "to": "app"}],
+            },
+        )
+    ).status_code == 200
+    assert (
+        await _put(
+            c,
+            "agent-wf-wait",
+            {
+                "name": "Agent Tool WF Wait",
+                "nodes": [
+                    {"id": "m", "type": "manualTrigger", "params": {}},
+                    {
+                        "id": "a",
+                        "type": "agent",
+                        "params": {
+                            "provider": "mock",
+                            "model": "agent:butuh_approval",
+                            "prompt": "uji",
+                            "tools": [
+                                {
+                                    "kind": "workflow",
+                                    "name": "butuh_approval",
+                                    "description": "Sub-workflow yang menunggu approval",
+                                    "workflowId": "tool-wf-waiting",
+                                }
+                            ],
+                        },
+                    },
+                ],
+                "connections": [{"from": "m", "to": "a"}],
+            },
+        )
+    ).status_code == 200
+    wait_res = await _run(c, "agent-wf-wait")
+    assert wait_res["status"] == "success", wait_res.get("error")
+    wait_calls = wait_res["nodes"]["a"]["meta"]["toolCalls"]
+    assert wait_calls[0]["status"] == 409
+    assert wait_calls[0].get("childExecutionId")
+    assert "menunggu persetujuan" in wait_calls[0]["response"]["error"]
+
+    assert (
+        await _put(
+            c,
+            "agent-wf-siklus",
+            {
+                "name": "Agent Tool Siklus",
+                "nodes": [
+                    {"id": "m", "type": "manualTrigger", "params": {}},
+                    {
+                        "id": "a",
+                        "type": "agent",
+                        "params": {
+                            "provider": "mock",
+                            "model": "agent:diri_sendiri",
+                            "prompt": "uji",
+                            "tools": [
+                                {
+                                    "kind": "workflow",
+                                    "name": "diri_sendiri",
+                                    "description": "Panggil diri sendiri",
+                                    "workflowId": "agent-wf-siklus",
+                                }
+                            ],
+                        },
+                    },
+                ],
+                "connections": [{"from": "m", "to": "a"}],
+            },
+        )
+    ).status_code == 200
+    siklus_res = await _run(c, "agent-wf-siklus")
+    assert siklus_res["status"] == "success", siklus_res.get("error")
+    siklus_calls = siklus_res["nodes"]["a"]["meta"]["toolCalls"]
+    assert siklus_calls[0]["status"] == 0
+    assert "siklus sub-workflow terdeteksi" in siklus_calls[0]["response"]["error"]
+
+
+# ---------- Fase 7B: Knowledge Markdown, Hybrid Search & Agent Tool knowledge ----------
+
+
+async def test_knowledge_crud_validasi_413_dan_proteksi_admin(env_ctx: dict[str, Any]) -> None:
+    c: httpx.AsyncClient = env_ctx["client"]
+
+    assert (
+        await c.put("/knowledge/sop-hr", json={"name": "SOP HR", "description": "Kebijakan SDM"})
+    ).status_code == 200
+    assert (await c.put("/knowledge/sop-hr/docs/_meta", json={"content": "# rahasia"})).status_code == 400
+
+    put_doc = await c.put(
+        "/knowledge/sop-hr/docs/cuti",
+        json={"content": "# Cuti Tahunan\n\nKaryawan tetap mendapat 12 hari cuti per tahun."},
+    )
+    assert put_doc.status_code == 200
+    assert put_doc.json()["chunkCount"] == 1
+
+    cols = (await c.get("/knowledge")).json()
+    sop_col = next(col for col in cols if col["id"] == "sop-hr")
+    assert sop_col["docCount"] == 1
+    assert sop_col["chunkCount"] == 1
+    assert sop_col["hasEmbedding"] is False
+
+    detail = (await c.get("/knowledge/sop-hr/docs/cuti")).json()
+    assert "12 hari cuti" in detail["content"]
+
+    assert (await c.get("/knowledge", headers={"origin": "https://evil.example"})).status_code == 403
+    os.environ["ENGINE_API_KEY"] = "kunci-knowledge"
+    try:
+        assert (await c.get("/knowledge")).status_code == 401
+        assert (await c.get("/knowledge", headers={"x-engine-key": "kunci-knowledge"})).status_code == 200
+    finally:
+        os.environ.pop("ENGINE_API_KEY", None)
+
+    os.environ["MAX_BODY_BYTES"] = "48"
+    try:
+        assert (
+            await c.put("/knowledge/sop-hr/docs/besar", json={"content": "x" * 200})
+        ).status_code == 413
+    finally:
+        os.environ.pop("MAX_BODY_BYTES", None)
+
+    assert (await c.delete("/knowledge/sop-hr/docs/cuti")).status_code == 204
+    assert (await c.get("/knowledge/sop-hr/docs/cuti")).status_code == 404
+    assert (await c.delete("/knowledge/sop-hr/docs/cuti")).status_code == 404
+    assert (await c.delete("/knowledge/sop-hr")).status_code == 204
+    assert (await c.delete("/knowledge/sop-hr")).status_code == 404
+
+
+async def test_knowledge_chunking_deterministik_dan_sync_disk() -> None:
+    md = "\n".join(
+        [
+            "Teks pengantar sebelum heading.",
+            "",
+            "# Bab Satu",
+            "",
+            "Isi bab satu.",
+            "",
+            "## Sub Bagian",
+            "",
+            "```bash",
+            "# komentar bash bukan heading",
+            'echo "ok"',
+            "```",
+            "",
+            "Paragraf penjelasan sub bagian.",
+        ]
+    )
+    chunks = chunk_markdown(md, 1500, 150)
+    assert len(chunks) == 3
+    assert chunks[0]["heading"] == "(Pendahuluan)"
+    assert chunks[1]["heading"] == "Bab Satu"
+    assert chunks[2]["heading"] == "Bab Satu > Sub Bagian"
+    assert "# komentar bash bukan heading" in chunks[2]["content"]
+
+    long_doc = f"# Panjang\n\n{'Kata-satu ' * 25}\n\n{'Kata-dua ' * 25}"
+    long_chunks = chunk_markdown(long_doc, 180, 30)
+    assert len(long_chunks) >= 3
+    assert all(len(ch["content"]) <= 180 for ch in long_chunks)
+
+    with tempfile.TemporaryDirectory(prefix="alur-py-ksync-") as tmp:
+        k_dir = Path(tmp)
+        col_dir = k_dir / "panduan"
+        col_dir.mkdir(parents=True, exist_ok=True)
+        (col_dir / "_meta.json").write_text(json.dumps({"name": "Panduan"}), encoding="utf-8")
+        (col_dir / "awal.md").write_text("# Mulai\n\nLangkah instalasi awal.", encoding="utf-8")
+        ks = KnowledgeStore(k_dir, ":memory:", lambda _n: "")
+        await ks.sync_all()
+        assert len(ks.list_docs("panduan")) == 1
+
+        (col_dir / "awal.md").write_text("# Mulai\n\nLangkah instalasi diperbarui.", encoding="utf-8")
+        await ks.sync_all()
+        res = await ks.search("panduan", "diperbarui", 5)
+        assert len(res["chunks"]) == 1
+        assert "diperbarui" in res["chunks"][0]["content"]
+        ks.close()
+
+
+async def test_knowledge_fts5_khusus_dan_hybrid_search_mock_embedding() -> None:
+    embed_calls = {"count": 0}
+
+    class EmbHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("content-length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            embed_calls["count"] += 1
+            data = []
+            for idx, txt in enumerate(body["input"]):
+                low = str(txt).lower()
+                v0 = 1.0 if re.search(r"sakit|demam|medis|dokter|istirahat", low) else 0.05
+                v1 = 1.0 if re.search(r"uang|reimburse|kwitansi|biaya", low) else 0.05
+                data.append({"index": idx, "embedding": [v0, v1, 0.1]})
+            res_bytes = json.dumps({"data": data}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(res_bytes)
+
+    emb_srv = ThreadingHTTPServer(("127.0.0.1", 0), EmbHandler)
+    threading.Thread(target=emb_srv.serve_forever, daemon=True).start()
+    emb_base = f"http://127.0.0.1:{emb_srv.server_address[1]}/v1"
+
+    with tempfile.TemporaryDirectory(prefix="alur-py-hybrid-") as tmp:
+        w_dir = Path(tmp) / "workflows"
+        k_dir = Path(tmp) / "knowledge"
+        w_dir.mkdir(parents=True, exist_ok=True)
+        (w_dir / ".env").write_text("EMB_KEY=rahasia-emb\n", encoding="utf-8")
+        st = Store(w_dir, ":memory:")
+        ks = KnowledgeStore(k_dir, ":memory:", st.get_shared_credential)
+        k_app = create_app(st, knowledge=ks)
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=k_app), base_url="http://localhost") as kc:
+                assert (await kc.put("/knowledge/kb-fts", json={"name": "FTS Only"})).status_code == 200
+                await kc.put(
+                    "/knowledge/kb-fts/docs/d1",
+                    json={"content": "# Kode Error\n\nJika muncul kode a:b atau c, cek koneksi."},
+                )
+                sp = await kc.post("/knowledge/kb-fts/search", json={"query": '"a:b (c)*"', "topK": 5})
+                assert sp.status_code == 200
+                assert sp.json()["chunks"][0]["docId"] == "d1"
+
+                assert (
+                    await kc.put(
+                        "/knowledge/kb-hybrid",
+                        json={
+                            "name": "Hybrid KB",
+                            "embedding": {
+                                "provider": "custom-url",
+                                "baseUrl": emb_base,
+                                "model": "mock-emb-v1",
+                                "credential": "EMB_KEY",
+                            },
+                        },
+                    )
+                ).status_code == 200
+                await kc.put(
+                    "/knowledge/kb-hybrid/docs/izin-medis",
+                    json={"content": "# Prosedur Istirahat\n\nKaryawan yang berhalangan medis wajib melampirkan surat dokter."},
+                )
+                await kc.put(
+                    "/knowledge/kb-hybrid/docs/klaim-biaya",
+                    json={"content": "# Klaim Reimburse\n\nSimpan kwitansi asli untuk penggantian biaya perjalanan."},
+                )
+                before_calls = embed_calls["count"]
+                hy = await kc.post("/knowledge/kb-hybrid/search", json={"query": "saya sedang demam", "topK": 2})
+                assert hy.status_code == 200
+                chunks = hy.json()["chunks"]
+                assert chunks[0]["docId"] == "izin-medis"
+                assert chunks[0]["score"] > chunks[1]["score"]
+
+                upd = await kc.put(
+                    "/knowledge/kb-hybrid",
+                    json={
+                        "name": "Hybrid KB v2",
+                        "embedding": {
+                            "provider": "custom-url",
+                            "baseUrl": emb_base,
+                            "model": "mock-emb-v2",
+                            "credential": "EMB_KEY",
+                        },
+                    },
+                )
+                assert upd.status_code == 200
+                assert embed_calls["count"] > before_calls + 1
+        finally:
+            ks.close()
+            st.close()
+            emb_srv.shutdown()
+            emb_srv.server_close()
+
+
+async def test_knowledge_node_dan_agent_tool_kind_knowledge(env_ctx: dict[str, Any]) -> None:
+    c: httpx.AsyncClient = env_ctx["client"]
+
+    class ConvHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("content-length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            md = f"# Panduan PDF\n\nSumber: {body['url']}\n\n## Jam Kerja\n\nJam kerja resmi pukul 08:00 sampai 17:00 WIB."
+            res_bytes = json.dumps({"markdown": md}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(res_bytes)
+
+    conv_srv = ThreadingHTTPServer(("127.0.0.1", 0), ConvHandler)
+    threading.Thread(target=conv_srv.serve_forever, daemon=True).start()
+    conv_url = f"http://127.0.0.1:{conv_srv.server_address[1]}/pdf-to-md"
+
+    try:
+        assert (
+            await _put(c, "k-bad", _single({"id": "x", "type": "knowledge", "params": {"operation": "search", "collection": "sop"}}))
+        ).status_code == 400
+
+        assert (await c.put("/knowledge/sop-kantor", json={"name": "SOP Kantor"})).status_code == 200
+
+        assert (
+            await _put(
+                c,
+                "ingest-pdf",
+                {
+                    "name": "Ingest PDF",
+                    "nodes": [
+                        {"id": "m", "type": "manualTrigger", "params": {}},
+                        {
+                            "id": "conv",
+                            "type": "httpRequest",
+                            "params": {"method": "POST", "url": conv_url, "body": {"url": "{{ json.pdfUrl }}"}, "field": "converted"},
+                        },
+                        {
+                            "id": "simpan",
+                            "type": "knowledge",
+                            "params": {
+                                "operation": "upsert",
+                                "collection": "sop-kantor",
+                                "docId": "{{ json.docId }}",
+                                "content": "{{ json.converted.body.markdown }}",
+                                "field": "ingest",
+                            },
+                        },
+                        {"id": "r", "type": "result", "params": {}},
+                    ],
+                    "connections": [{"from": "m", "to": "conv"}, {"from": "conv", "to": "simpan"}, {"from": "simpan", "to": "r"}],
+                },
+            )
+        ).status_code == 200
+        ingest_res = await _run(c, "ingest-pdf", {"docId": "jam-kerja", "pdfUrl": "https://intranet.local/sop.pdf"})
+        assert ingest_res["status"] == "success", ingest_res.get("error")
+        assert ingest_res["output"][0]["ingest"] == {
+            "collection": "sop-kantor",
+            "docId": "jam-kerja",
+            "chunkCount": 2,
+            "indexed": True,
+        }
+
+        assert (
+            await _put(
+                c,
+                "tanya-sop",
+                {
+                    "name": "Tanya SOP",
+                    "nodes": [
+                        {"id": "m", "type": "manualTrigger", "params": {}},
+                        {
+                            "id": "cari",
+                            "type": "knowledge",
+                            "params": {"operation": "search", "collection": "sop-kantor", "query": "{{ json.tanya }}", "topK": 3, "field": "knowledge"},
+                        },
+                        {
+                            "id": "jawab",
+                            "type": "llm",
+                            "params": {"provider": "mock", "model": "text", "prompt": "Konteks:\n{{ json.knowledge.context }}\n\nTanya: {{ json.tanya }}"},
+                        },
+                        {"id": "r", "type": "result", "params": {}},
+                    ],
+                    "connections": [{"from": "m", "to": "cari"}, {"from": "cari", "to": "jawab"}, {"from": "jawab", "to": "r"}],
+                },
+            )
+        ).status_code == 200
+        rag_res = await _run(c, "tanya-sop", {"tanya": "pukul berapa jam kerja?"})
+        assert rag_res["status"] == "success", rag_res.get("error")
+        assert "08:00 sampai 17:00 WIB" in rag_res["output"][0]["llm"]
+
+        await c.put(
+            "/knowledge/sop-kantor/docs/kantor-bandung",
+            json={"content": "# Cabang Bandung\n\nKantor cabang Bandung berlokasi di Jalan Asia Afrika."},
+        )
+        assert (
+            await _put(
+                c,
+                "agent-knowledge",
+                {
+                    "name": "Agent Knowledge",
+                    "nodes": [
+                        {"id": "m", "type": "manualTrigger", "params": {}},
+                        {
+                            "id": "a",
+                            "type": "agent",
+                            "params": {
+                                "provider": "mock",
+                                "model": "agent-q:cari_sop",
+                                "prompt": "cari info",
+                                "tools": [
+                                    {
+                                        "kind": "knowledge",
+                                        "name": "cari_sop",
+                                        "description": "Cari info kantor di SOP",
+                                        "collection": "sop-kantor",
+                                        "topK": 3,
+                                    }
+                                ],
+                            },
+                        },
+                    ],
+                    "connections": [{"from": "m", "to": "a"}],
+                },
+            )
+        ).status_code == 200
+        agent_k = await _run(c, "agent-knowledge")
+        assert agent_k["status"] == "success", agent_k.get("error")
+        k_calls = agent_k["nodes"]["a"]["meta"]["toolCalls"]
+        assert len(k_calls) == 1
+        assert k_calls[0]["status"] == 200
+        assert "Jalan Asia Afrika" in k_calls[0]["response"]["context"]
+        assert "Jalan Asia Afrika" in agent_k["output"][0]["llm"]
+
+        assert (
+            await _put(
+                c,
+                "hapus-sop",
+                _single({"id": "x", "type": "knowledge", "params": {"operation": "delete", "collection": "sop-kantor", "docId": "{{ json.docId }}", "field": "hasil"}}),
+            )
+        ).status_code == 200
+        del_ok = await _run(c, "hapus-sop", {"docId": "jam-kerja"})
+        assert del_ok["output"][0]["hasil"] == {"collection": "sop-kantor", "docId": "jam-kerja", "deleted": True}
+        del_miss = await _run(c, "hapus-sop", {"docId": "jam-kerja"})
+        assert del_miss["output"][0]["hasil"] == {"collection": "sop-kantor", "docId": "jam-kerja", "deleted": False}
+    finally:
+        conv_srv.shutdown()
+        conv_srv.server_close()
+
+
+async def test_hapus_riwayat_execution_dan_recovery_node_running(tmp_path: Path) -> None:
+    db_path = tmp_path / "e.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE executions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, started_at TEXT NOT NULL, data TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running', finished_at TEXT)"
+    )
+    running_exec = {
+        "id": "exec-node-running",
+        "workflowId": "wf-del",
+        "status": "running",
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "workflow": {"name": "wf-del", "nodes": [{"id": "m", "type": "manualTrigger", "params": {}}], "connections": []},
+        "nodes": {
+            "m": {"status": "success", "input": [{}], "output": {"main": [{}]}},
+            "h": {"status": "running", "input": [{}], "startedAt": "2026-01-01T00:00:00.100Z"},
+        },
+        "output": [],
+    }
+    conn.execute(
+        "INSERT INTO executions (id, workflow_id, started_at, data, status, finished_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (running_exec["id"], running_exec["workflowId"], running_exec["startedAt"], json.dumps(running_exec), "running", None),
+    )
+    conn.commit()
+    conn.close()
+
+    local_store = Store(workflows_dir=tmp_path, db_path=db_path)
+    app = create_app(local_store)
+    try:
+        recovered = local_store.get_execution("exec-node-running")
+        assert recovered is not None
+        assert recovered["status"] == "failed"
+        assert recovered["nodes"]["h"]["status"] == "failed"
+        assert "engine berhenti" in recovered["nodes"]["h"]["error"]
+
+        wf_ok = {
+            "name": "WF Del",
+            "nodes": [{"id": "m", "type": "manualTrigger", "params": {}}, {"id": "c", "type": "code", "params": {"code": "return items"}}],
+            "connections": [{"from": "m", "to": "c"}],
+        }
+        wf_fail = {
+            "name": "WF Fail",
+            "nodes": [{"id": "m", "type": "manualTrigger", "params": {}}, {"id": "c", "type": "code", "params": {"code": "throw new Error('boom')"}}],
+            "connections": [{"from": "m", "to": "c"}],
+        }
+        wf_wait = {
+            "name": "WF Wait",
+            "nodes": [{"id": "m", "type": "manualTrigger", "params": {}}, {"id": "a", "type": "approval", "params": {}}],
+            "connections": [{"from": "m", "to": "a"}],
+        }
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:5050") as c:
+            assert (await c.put("/workflows/wf-del", json=wf_ok)).status_code == 200
+            ex_s1 = (await c.post("/workflows/wf-del/run", json={})).json()
+            assert (await c.post("/workflows/wf-del/run", json={})).json()["status"] == "success"
+            assert (await c.put("/workflows/wf-del", json=wf_fail)).status_code == 200
+            assert (await c.post("/workflows/wf-del/run", json={})).json()["status"] == "failed"
+            assert (await c.put("/workflows/wf-del", json=wf_wait)).status_code == 200
+            ex_w = (await c.post("/workflows/wf-del/run", json={})).json()
+            assert (await c.put("/workflows/wf-lain", json=wf_ok)).status_code == 200
+            ex_lain = (await c.post("/workflows/wf-lain/run", json={})).json()
+
+            local_store.save_execution({**ex_s1, "id": "sedang-jalan", "status": "running", "finishedAt": None})
+
+            assert (await c.delete("/executions/tidak-ada")).status_code == 404
+            assert (await c.delete("/executions/sedang-jalan")).status_code == 409
+            assert (await c.delete(f"/executions/{ex_s1['id']}")).status_code == 204
+            assert (await c.get(f"/executions/{ex_s1['id']}")).status_code == 404
+
+            assert (await c.delete("/executions")).status_code == 400
+            assert (await c.delete("/executions?workflowId=../bad")).status_code == 400
+
+            clr = await c.delete("/executions?workflowId=wf-del")
+            assert clr.status_code == 200
+            assert clr.json() == {"deleted": 3}
+
+            rem_ids = sorted(e["id"] for e in local_store.list_executions("wf-del"))
+            assert rem_ids == sorted([ex_w["id"], "sedang-jalan"])
+            assert (await c.get(f"/executions/{ex_lain['id']}")).status_code == 200
+
+            assert (await c.delete(f"/executions/{ex_w['id']}")).status_code == 204
+            assert (await c.get(f"/executions/{ex_w['id']}")).status_code == 404
+    finally:
+        local_store.close()
+
+
+def test_live_websocket_async_run_approve_dan_proteksi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate_hit = threading.Event()
+    gate_release = threading.Event()
+
+    class SlowHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/tahan":
+                gate_hit.set()
+                gate_release.wait(timeout=5.0)
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": True}).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    slow_srv = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
+    threading.Thread(target=slow_srv.serve_forever, daemon=True).start()
+    slow_url = f"http://127.0.0.1:{slow_srv.server_address[1]}"
+
+    local_store = Store(workflows_dir=tmp_path, db_path=":memory:")
+    events = EventBus()
+    app = create_app(local_store, events=events)
+
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:5050") as tc:
+            wf = {
+                "name": "Live Test",
+                "nodes": [
+                    {"id": "m", "type": "manualTrigger", "params": {}},
+                    {"id": "h", "type": "httpRequest", "params": {"url": f"{slow_url}/tahan", "field": "http"}},
+                    {"id": "ap", "type": "approval", "params": {"message": "Setujui?"}},
+                    {"id": "c", "type": "code", "params": {"code": "return items.map(i => ({ ...i, done: true }))"}},
+                ],
+                "connections": [
+                    {"from": "m", "output": "main", "to": "h"},
+                    {"from": "h", "output": "main", "to": "ap"},
+                    {"from": "ap", "output": "approved", "to": "c"},
+                ],
+            }
+            assert tc.put("/workflows/wf-live", json=wf).status_code == 200
+
+            ws_headers = {"host": "127.0.0.1:5050"}
+            with tc.websocket_connect("/ws", headers=ws_headers) as ws:
+                ws.send_json({"type": "ping"})
+                assert ws.receive_json() == {"type": "pong"}
+
+                ws.send_json({"type": "subscribe", "workflowId": "wf-live"})
+                assert ws.receive_json() == {"type": "subscribed", "workflowId": "wf-live"}
+
+                run_res = tc.post("/workflows/wf-live/run?async=1", json={"n": 1})
+                assert run_res.status_code == 202
+                initial = run_res.json()
+                assert initial["status"] == "running"
+                exec_id = initial["id"]
+
+                collected: list[dict[str, Any]] = []
+
+                def recv_until(pred: Any) -> dict[str, Any]:
+                    for ev in collected:
+                        if pred(ev):
+                            return ev
+                    for _ in range(30):
+                        ev = ws.receive_json()
+                        collected.append(ev)
+                        if pred(ev):
+                            return ev
+                    raise AssertionError(f"event tidak diterima: {[e.get('type') for e in collected]}")
+
+                assert gate_hit.wait(timeout=5.0)
+                recv_until(lambda e: e.get("type") == "node.started" and e.get("executionId") == exec_id and e.get("nodeId") == "h")
+                mid = tc.get(f"/executions/{exec_id}").json()
+                assert mid["status"] == "running"
+                assert mid["nodes"]["h"]["status"] == "running"
+
+                gate_release.set()
+                recv_until(lambda e: e.get("type") == "execution.updated" and e.get("executionId") == exec_id and e.get("status") == "waiting")
+
+                app_res = tc.post(f"/executions/{exec_id}/approve?async=1", json={"approved": [0], "rejected": []})
+                assert app_res.status_code == 202
+                fin = recv_until(lambda e: e.get("type") == "execution.finished" and e.get("executionId") == exec_id)
+                assert fin["status"] == "success"
+                assert fin["output"][0]["done"] is True
+
+                ev_types = [e["type"] for e in collected if e.get("executionId") == exec_id]
+                assert "execution.started" in ev_types
+                assert "node.started" in ev_types
+                assert "node.finished" in ev_types
+                assert "execution.updated" in ev_types
+                assert "execution.finished" in ev_types
+
+                assert tc.delete(f"/executions/{exec_id}").status_code == 204
+                del_ev = recv_until(lambda e: e.get("type") == "execution.deleted" and e.get("executionId") == exec_id)
+                assert del_ev["workflowId"] == "wf-live"
+
+                sync_ex = tc.post("/workflows/wf-live/run", json={}).json()
+                assert sync_ex["status"] == "waiting"
+                sync_app = tc.post(f"/executions/{sync_ex['id']}/approve", json={"approved": [0], "rejected": []})
+                assert sync_app.status_code == 200
+                assert sync_app.json()["status"] == "success"
+                assert tc.delete("/executions?workflowId=wf-live").status_code == 200
+                clr_ev = recv_until(lambda e: e.get("type") == "executions.cleared" and e.get("workflowId") == "wf-live")
+                assert clr_ev["deletedIds"] == [sync_ex["id"]]
+
+            # Proteksi Origin asing dan ENGINE_API_KEY
+            with pytest.raises(WebSocketDisconnect) as exc_origin:
+                with tc.websocket_connect("/ws", headers={**ws_headers, "origin": "https://evil.example"}):
+                    pass
+            assert exc_origin.value.code == 1008
+
+            monkeypatch.setenv("ENGINE_API_KEY", "kunci-ws-py")
+            with pytest.raises(WebSocketDisconnect) as exc_key:
+                with tc.websocket_connect("/ws", headers=ws_headers):
+                    pass
+            assert exc_key.value.code == 1008
+
+            with tc.websocket_connect("/ws", headers={**ws_headers, "x-engine-key": "kunci-ws-py"}) as ws_auth:
+                ws_auth.send_json({"type": "ping"})
+                assert ws_auth.receive_json() == {"type": "pong"}
+    finally:
+        gate_release.set()
+        slow_srv.shutdown()
+        slow_srv.server_close()
+        local_store.close()

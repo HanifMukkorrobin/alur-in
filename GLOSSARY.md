@@ -49,7 +49,7 @@ _Avoid_: AI node, agent, chatbot node
 _Avoid_: AI agent, bot, assistant
 
 **Tool**:
-Kemampuan yang boleh dipanggil **Agent Node**, didefinisikan di parameternya dengan nama, deskripsi, dan input schema.
+Kemampuan yang boleh dipanggil **Agent Node**, didefinisikan di parameternya dengan nama, deskripsi, dan konfigurasi sumbernya (endpoint HTTP, **Workflow** lain, atau pencarian **Knowledge**).
 _Avoid_: function, action, plugin
 
 **Approval Node**:
@@ -72,6 +72,22 @@ _Avoid_: join, combine
 **Node** berisi potongan JavaScript tulisan user untuk mentransformasi data.
 _Avoid_: function node, script node
 
+**Sub-Workflow Node**:
+**Node** yang menjalankan **Workflow** lain di dalam engine dan meneruskan hasil **Execution**-nya sebagai **Item** keluar.
+_Avoid_: nested flow, sub-pipeline, call flow
+
+**Knowledge**:
+Basis pengetahuan berisi dokumen Markdown yang diindeks per potongan (*chunk*) untuk dijadikan dasar jawaban **LLM Node** atau **Agent Node**.
+_Avoid_: memory, corpus, vector store
+
+**Koleksi**:
+Kelompok dokumen **Knowledge** dalam satu folder dengan konfigurasi indeks dan embedding bersama.
+_Avoid_: bucket, index, namespace
+
+**Knowledge Node**:
+**Node** untuk mencari (`search`), menyimpan (`upsert`), atau menghapus (`delete`) dokumen Markdown di sebuah **Koleksi** **Knowledge**.
+_Avoid_: RAG node, vector node, retrieval node
+
 ### Runtime
 
 **Execution**:
@@ -79,7 +95,7 @@ Satu kali jalannya sebuah **Workflow** dari **Trigger** sampai selesai atau gaga
 _Avoid_: run, job, instance
 
 **Waiting**:
-Status **Execution** yang sedang berhenti di sebuah **Approval Node** dan menunggu keputusan.
+Status **Execution** yang sedang berhenti di sebuah **Approval Node** (atau sedang menunggu **Execution** anak dari **Sub-Workflow Node** yang berhenti di **Approval Node**) dan menunggu keputusan.
 _Avoid_: paused, pending, suspended
 
 **Skipped**:

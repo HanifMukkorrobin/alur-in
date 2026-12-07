@@ -6,6 +6,7 @@
     type CredentialInfo,
     type Decision,
     type Execution,
+    type KnowledgeCollectionSummary,
     type RunField,
     type ValidationError,
   } from '../catalog.ts';
@@ -22,6 +23,8 @@
 
   type Props = {
     workflowId: string;
+    workflows: { id: string; name: string | null }[];
+    collections: KnowledgeCollectionSummary[];
     node: FlowNode | null;
     nodes: FlowNode[];
     edges: Edge[];
@@ -29,6 +32,7 @@
     onUpdateEdges: (next: Edge[]) => void;
     onSelectNode: (id: string | null) => void;
     onFocusNode: (id: string) => void;
+    onOpenExecution: (id: string) => void;
     errors: ValidationError[];
     exec: Execution | null;
     credentials: CredentialInfo[];
@@ -37,10 +41,13 @@
     mobileOpen: boolean;
     onCloseMobile: () => void;
     onDecide: (d: Decision) => Promise<void>;
+    onDeleteExecution?: (id: string) => Promise<void>;
   };
 
   let {
     workflowId,
+    workflows,
+    collections,
     node,
     nodes,
     edges,
@@ -48,6 +55,7 @@
     onUpdateEdges,
     onSelectNode,
     onFocusNode,
+    onOpenExecution,
     errors,
     exec,
     credentials,
@@ -56,12 +64,15 @@
     mobileOpen,
     onCloseMobile,
     onDecide,
+    onDeleteExecution,
   }: Props = $props();
 
   let idDraft = $state<{ for: string; value: string } | null>(null);
   let renameError = $state('');
   let nodeTab = $state<'params' | 'items'>('params');
   let wfTab = $state<'input' | 'output'>('input');
+  let confirmDeleteExecId = $state<string | null>(null);
+  let deletingExec = $state(false);
 
   const jsonError = $derived.by(() => {
     try {
@@ -81,6 +92,8 @@
   const waitingAt = $derived(
     exec?.status === 'waiting' ? Object.keys(exec.nodes).find((id) => exec.nodes[id].status === 'waiting') : undefined,
   );
+  const waitingNodeDef = $derived(waitingAt ? exec?.workflow.nodes.find((n) => n.id === waitingAt) : undefined);
+  const waitingChildId = $derived(waitingAt ? exec?.nodes[waitingAt]?.meta?.waitingChildExecutionId : undefined);
 
   const shellClass = $derived(
     `fixed inset-y-0 right-0 z-30 flex w-[372px] max-w-[92vw] shrink-0 flex-col border-l border-border bg-surface transition-transform duration-200 lg:static lg:translate-x-0 ${
@@ -105,6 +118,9 @@
         const params = { ...n.data.params };
         if (value === undefined) delete params[key];
         else params[key] = value;
+        if (n.data.type === 'executeWorkflow' && key === 'mode' && value === 'batch') {
+          delete params.field;
+        }
         return { ...n, data: { ...n.data, params } };
       }),
     );
@@ -202,19 +218,49 @@
     <div class="flex-1 space-y-4 overflow-y-auto p-4">
       <ErrorList {errors} {onFocusNode} />
 
-      {#if waitingAt}
-        <div class="flex items-center justify-between gap-2 rounded-[5px] border border-[#99F6E4] bg-[#F0FDFA] px-3 py-2.5 text-[12px] text-[#115E59]">
-          <span>
-            Execution menunggu keputusan di <code class="font-mono font-semibold">{waitingAt}</code>.
+      {#if exec?.parentExecutionId}
+        <div class="flex items-center justify-between gap-2 rounded-[5px] border border-border bg-surface-subtle px-3 py-2 text-[12px] text-ink">
+          <span class="truncate">
+            Dipanggil oleh Execution <code class="font-mono font-semibold">{exec.parentExecutionId.slice(0, 8)}</code>
           </span>
           <button
             type="button"
-            onclick={() => onFocusNode(waitingAt)}
-            class="inline-flex shrink-0 items-center gap-1 rounded border border-[#0D9488]/40 bg-white px-2 py-0.5 font-semibold hover:bg-[#CCFBF1]"
+            onclick={() => onOpenExecution(exec.parentExecutionId!)}
+            class="inline-flex shrink-0 items-center gap-1 rounded border border-border-strong bg-surface px-2 py-0.5 font-semibold hover:border-pine-700"
           >
-            <Icon icon="lucide:user-check" class="size-3" /> Putuskan
+            Buka Induk
           </button>
         </div>
+      {/if}
+
+      {#if waitingAt}
+        {#if waitingNodeDef?.type === 'executeWorkflow' && waitingChildId}
+          <div class="flex items-center justify-between gap-2 rounded-[5px] border border-[#99F6E4] bg-[#F0FDFA] px-3 py-2.5 text-[12px] text-[#115E59]">
+            <span>
+              Menunggu Approval di Sub-Workflow pada <code class="font-mono font-semibold">{waitingAt}</code>.
+            </span>
+            <button
+              type="button"
+              onclick={() => onOpenExecution(waitingChildId)}
+              class="inline-flex shrink-0 items-center gap-1 rounded border border-[#0D9488]/40 bg-white px-2 py-0.5 font-semibold hover:bg-[#CCFBF1]"
+            >
+              <Icon icon="lucide:user-check" class="size-3" /> Buka Approval di Sub-Workflow
+            </button>
+          </div>
+        {:else}
+          <div class="flex items-center justify-between gap-2 rounded-[5px] border border-[#99F6E4] bg-[#F0FDFA] px-3 py-2.5 text-[12px] text-[#115E59]">
+            <span>
+              Execution menunggu keputusan di <code class="font-mono font-semibold">{waitingAt}</code>.
+            </span>
+            <button
+              type="button"
+              onclick={() => onFocusNode(waitingAt)}
+              class="inline-flex shrink-0 items-center gap-1 rounded border border-[#0D9488]/40 bg-white px-2 py-0.5 font-semibold hover:bg-[#CCFBF1]"
+            >
+              <Icon icon="lucide:user-check" class="size-3" /> Putuskan
+            </button>
+          </div>
+        {/if}
       {/if}
 
       {#if wfTab === 'input'}
@@ -258,12 +304,69 @@
         </p>
       {:else if exec}
         <div class="space-y-3">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2">
             <span class="font-mono text-[11px] text-ink-muted tabular-nums">
               {new Date(exec.startedAt).toLocaleString('id-ID')}
             </span>
-            <StatusBadge status={exec.status} />
+            <div class="flex items-center gap-1.5">
+              <StatusBadge status={exec.status} />
+              {#if onDeleteExecution && exec.status !== 'running' && confirmDeleteExecId !== exec.id}
+                <button
+                  type="button"
+                  disabled={deletingExec}
+                  onclick={async () => {
+                    if (exec.status === 'waiting') {
+                      confirmDeleteExecId = exec.id;
+                      return;
+                    }
+                    deletingExec = true;
+                    try {
+                      await onDeleteExecution(exec.id);
+                    } finally {
+                      deletingExec = false;
+                    }
+                  }}
+                  aria-label="Hapus Execution"
+                  title="Hapus riwayat Execution ini"
+                  class="inline-flex items-center gap-1 rounded border border-border-strong bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:border-fail/50 hover:text-fail disabled:opacity-50"
+                >
+                  <Icon icon="lucide:trash" class="size-3" />
+                  Hapus
+                </button>
+              {/if}
+            </div>
           </div>
+          {#if onDeleteExecution && exec.status === 'waiting' && confirmDeleteExecId === exec.id}
+            <div class="flex items-center justify-between gap-2 rounded-[5px] border border-fail/35 bg-[#FEF2F2] px-2.5 py-1.5 text-[11px]">
+              <span class="font-medium text-fail">Hapus Execution waiting?</span>
+              <div class="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={deletingExec}
+                  onclick={async () => {
+                    deletingExec = true;
+                    try {
+                      await onDeleteExecution(exec.id);
+                      confirmDeleteExecId = null;
+                    } finally {
+                      deletingExec = false;
+                    }
+                  }}
+                  class="rounded bg-fail px-2 py-0.5 font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
+                >
+                  {deletingExec ? '…' : 'Hapus'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingExec}
+                  onclick={() => (confirmDeleteExecId = null)}
+                  class="rounded px-1.5 py-0.5 font-medium text-ink-muted hover:text-ink"
+                >
+                  Batal
+                </button>
+              </div>
+            </div>
+          {/if}
           {#if exec.error}
             <p class="rounded-[5px] border border-fail/30 bg-[#FEF2F2] p-2.5 font-mono text-[11px] text-fail whitespace-pre-wrap">
               {exec.error}
@@ -345,10 +448,22 @@
     </div>
 
     <div class="flex-1 space-y-4 overflow-y-auto p-4">
-      {#if run?.status === 'waiting' && exec?.status === 'waiting'}
+      {#if node.data.type === 'approval' && run?.status === 'waiting' && exec?.status === 'waiting'}
         {#key `${exec.id}:${node.id}`}
           <ApprovalForm {run} {onDecide} />
         {/key}
+      {/if}
+      {#if node.data.type === 'executeWorkflow' && run?.status === 'waiting' && exec?.status === 'waiting' && run.meta?.waitingChildExecutionId}
+        <div class="flex items-center justify-between gap-2 rounded-[6px] border border-[#99F6E4] bg-[#F0FDFA] p-3 text-[12px] text-[#115E59]">
+          <span>Sub-Workflow sedang menunggu persetujuan.</span>
+          <button
+            type="button"
+            onclick={() => onOpenExecution(run.meta!.waitingChildExecutionId!)}
+            class="inline-flex shrink-0 items-center gap-1 rounded border border-[#0D9488]/40 bg-white px-2.5 py-1 font-semibold hover:bg-[#CCFBF1]"
+          >
+            <Icon icon="lucide:user-check" class="size-3.5" /> Buka Approval di Sub-Workflow
+          </button>
+        </div>
       {/if}
       <ErrorList title="Error Node" errors={nodeErrors} />
       <ErrorList title="Error Workflow Lainnya" errors={otherErrors} {onFocusNode} />
@@ -380,11 +495,22 @@
           </div>
         {/if}
 
-        {#each spec.fields as f (`${node.id}:${f.key}`)}
+        {#each spec.fields.filter((f) => {
+          if (node.data.type === 'executeWorkflow' && f.key === 'field' && node.data.params.mode !== 'perItem') return false;
+          if (node.data.type === 'knowledge') {
+            const op = String(node.data.params.operation ?? 'search');
+            if (op === 'search' && (f.key === 'docId' || f.key === 'content')) return false;
+            if (op === 'upsert' && (f.key === 'query' || f.key === 'topK')) return false;
+            if (op === 'delete' && (f.key === 'query' || f.key === 'topK' || f.key === 'content')) return false;
+          }
+          return true;
+        }) as f (`${node.id}:${f.key}`)}
           <ParamField
             field={f}
             value={node.data.params[f.key]}
             {workflowId}
+            {workflows}
+            {collections}
             {credentials}
             onChange={(v) => setParam(f.key, v)}
           />
@@ -424,7 +550,32 @@
             </p>
           {/if}
           {#if node.data.type === 'agent' && run.meta?.toolCalls}
-            <ToolCalls calls={run.meta.toolCalls} />
+            <ToolCalls calls={run.meta.toolCalls} {onOpenExecution} />
+          {/if}
+          {#if node.data.type === 'executeWorkflow' && run.meta?.childExecutions}
+            <div class="space-y-1.5">
+              <div class="text-[12px] font-semibold text-ink">Execution Sub-Workflow ({run.meta.childExecutions.length})</div>
+              {#each run.meta.childExecutions as c (c.executionId)}
+                <div class="flex items-center justify-between gap-2 rounded-[5px] border border-border bg-surface-subtle px-2.5 py-1.5 text-[11px]">
+                  <div class="min-w-0">
+                    <div class="truncate font-mono font-semibold text-ink">
+                      {c.itemIndex !== undefined ? `Item ${c.itemIndex} · ` : ''}{c.workflowId}
+                    </div>
+                    <div class="truncate font-mono text-[10px] text-ink-muted">{c.executionId}</div>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    <StatusBadge status={c.status} />
+                    <button
+                      type="button"
+                      onclick={() => onOpenExecution(c.executionId)}
+                      class="rounded border border-border-strong bg-surface px-2 py-0.5 font-semibold text-ink hover:border-pine-700"
+                    >
+                      Buka
+                    </button>
+                  </div>
+                </div>
+              {/each}
+            </div>
           {/if}
           {#if run.error}
             <p class="rounded-[5px] border border-fail/30 bg-[#FEF2F2] p-2.5 font-mono text-[11px] text-fail whitespace-pre-wrap">

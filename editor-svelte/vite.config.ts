@@ -20,6 +20,7 @@ export default defineConfig({
       '/api': {
         target: process.env.ENGINE_URL ?? 'http://127.0.0.1:5050',
         rewrite: (path) => path.replace(/^\/api/, ''),
+        ws: true,
         ...(process.env.ENGINE_API_KEY && {
           headers: { 'x-engine-key': process.env.ENGINE_API_KEY },
         }),

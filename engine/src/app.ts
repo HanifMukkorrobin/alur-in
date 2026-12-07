@@ -1,16 +1,24 @@
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { validate } from './schema.ts';
-import { checkDecision, execute, resume, waitingNode, type Decision } from './engine.ts';
+import { checkDecision, execute, finishResume, prepareResume, startExecute, waitingNode, type Decision } from './engine.ts';
+import type { EventBus } from './events.ts';
+import {
+  createKnowledgeStore,
+  KnowledgeNotFoundError,
+  KnowledgeValidationError,
+  type KnowledgeStore,
+} from './knowledge.ts';
 import { CorruptWorkflowError, ID, type Store } from './store.ts';
 import type { Item } from './nodes.ts';
 import { envInt, PayloadTooLargeError, readLimitedText, safeEqual } from './net.ts';
 import type { Scheduler } from './scheduler.ts';
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+export const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
-function extractHostname(hostOrUrl: string): string | null {
+export function extractHostname(hostOrUrl: string): string | null {
   try {
     const raw = hostOrUrl.trim();
     return new URL(raw.includes('://') ? raw : `http://${raw}`).hostname.toLowerCase();
@@ -19,7 +27,7 @@ function extractHostname(hostOrUrl: string): string | null {
   }
 }
 
-function isOriginAllowed(origin: string): boolean {
+export function isOriginAllowed(origin: string): boolean {
   const allowed = new Set(
     (process.env.ALLOWED_ORIGINS ?? '')
       .split(',')
@@ -35,8 +43,20 @@ function isOriginAllowed(origin: string): boolean {
   }
 }
 
-export function createApp(store: Store, scheduler?: Scheduler) {
+function isAsyncReq(c: Context): boolean {
+  const v = c.req.query('async');
+  return v === '1' || v === 'true';
+}
+
+export function createApp(store: Store, scheduler?: Scheduler, knowledgeArg?: KnowledgeStore, events?: EventBus) {
   const app = new Hono();
+  const knowledge =
+    knowledgeArg ??
+    createKnowledgeStore({
+      knowledgeDir: path.join(store.workflowsDir, '.knowledge'),
+      dbPath: ':memory:',
+      getSharedCredential: store.getSharedCredential,
+    });
 
   const readBodyText = (c: Context) =>
     readLimitedText(c.req.raw.body, envInt('MAX_BODY_BYTES', 2 * 1024 * 1024), 'body request', c.req.header('content-length'));
@@ -97,11 +117,15 @@ export function createApp(store: Store, scheduler?: Scheduler) {
 
   app.onError((err, c) => {
     if (err instanceof PayloadTooLargeError) return c.json({ error: err.message }, 413);
+    if (err instanceof KnowledgeNotFoundError) return c.json({ error: err.message }, 404);
+    if (err instanceof KnowledgeValidationError) return c.json({ error: err.message }, 400);
     if (err instanceof CorruptWorkflowError) return c.json({ error: err.message, errors: [{ message: err.message }] }, 400);
     if (err instanceof HTTPException) return err.res ?? c.json({ error: err.message }, err.status);
     console.error(err);
     return c.json({ error: err.message }, 500);
   });
+
+  app.get('/credentials', (c) => c.json({ credentials: store.listSharedCredentials() }));
 
   app.get('/workflows', (c) => c.json(store.listWorkflows()));
 
@@ -150,7 +174,12 @@ export function createApp(store: Store, scheduler?: Scheduler) {
       return c.json({ error: 'body harus JSON' }, 400);
     }
     const items = (Array.isArray(body) ? body : [body]).map((b) => (b && typeof b === 'object' && !Array.isArray(b) ? b : { value: b })) as Item[];
-    return c.json(await execute(store, id, v, items));
+    if (isAsyncReq(c)) {
+      const { exec, done } = startExecute(store, id, v, items, undefined, undefined, knowledge, events, true);
+      void done.catch((err) => console.error(`async run gagal: ${err instanceof Error ? err.message : err}`));
+      return c.json(exec, 202);
+    }
+    return c.json(await execute(store, id, v, items, undefined, undefined, knowledge, events));
   });
 
   app.all('/webhook/:workflowId', async (c) => {
@@ -200,7 +229,7 @@ export function createApp(store: Store, scheduler?: Scheduler) {
     // Execution tetap berjalan dan tercatat walau respons sudah timeout. Batas dibaca saat dipakai, seperti withTimeout.
     const ms = envInt('WEBHOOK_TIMEOUT_MS', 30_000);
     const executionId = randomUUID();
-    const run = execute(store, id, v, [item], executionId);
+    const run = execute(store, id, v, [item], executionId, undefined, knowledge, events);
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<'timeout'>((r) => {
       timer = setTimeout(() => r('timeout'), ms);
@@ -224,6 +253,34 @@ export function createApp(store: Store, scheduler?: Scheduler) {
     return e ? c.json(e) : c.json({ error: 'execution tidak ditemukan' }, 404);
   });
 
+  app.delete('/executions', (c) => {
+    const wfId = c.req.query('workflowId') ?? '';
+    if (!ID.test(wfId)) return c.json({ error: 'workflowId wajib diisi dan valid' }, 400);
+    const deletedIds = store.clearExecutions(wfId);
+    if (deletedIds.length > 0) {
+      events?.emit({
+        type: 'executions.cleared',
+        workflowId: wfId,
+        deletedIds,
+        deleted: deletedIds.length,
+      });
+    }
+    return c.json({ deleted: deletedIds.length });
+  });
+
+  app.delete('/executions/:id', (c) => {
+    const id = c.req.param('id')!;
+    const res = store.deleteExecution(id);
+    if (res.status === 'not_found') return c.json({ error: 'execution tidak ditemukan' }, 404);
+    if (res.status !== 'deleted') return c.json({ error: 'execution sedang berjalan dan tidak dapat dihapus' }, 409);
+    events?.emit({
+      type: 'execution.deleted',
+      workflowId: res.workflowId,
+      executionId: id,
+    });
+    return c.body(null, 204);
+  });
+
   // Keputusan Approval per Item (ADR 0003). Body: { approved: number[], rejected: number[] } berisi indeks Item.
   app.post('/executions/:id/approve', async (c) => {
     const text = await readBodyText(c);
@@ -235,16 +292,92 @@ export function createApp(store: Store, scheduler?: Scheduler) {
     }
     const d: Decision = { approved: body?.approved ?? [], rejected: body?.rejected ?? [] };
     if (!Array.isArray(d.approved) || !Array.isArray(d.rejected)) return c.json({ error: 'approved dan rejected harus array indeks' }, 400);
-    // Dari sini sampai resume() menyimpan status running tidak boleh ada await, supaya panggilan ganda ditolak 409.
-    const exec = store.getExecution(c.req.param('id'));
+    // Dari sini sampai prepareResume() menyimpan status running tidak boleh ada await, supaya panggilan ganda ditolak 409.
+    const exec = store.getExecution(c.req.param('id')!);
     if (!exec) return c.json({ error: 'execution tidak ditemukan' }, 404);
     const nodeId = exec.status === 'waiting' ? waitingNode(exec) : undefined;
     if (!nodeId) return c.json({ error: `execution berstatus ${exec.status}, bukan waiting` }, 409);
+    const waitingWfNode = exec.workflow.nodes.find((n) => n.id === nodeId);
+    if (waitingWfNode?.type === 'executeWorkflow') {
+      const waitingChildId = String(exec.nodes[nodeId].meta?.waitingChildExecutionId ?? '');
+      return c.json({ error: `execution sedang menunggu persetujuan sub-workflow "${waitingChildId}"` }, 409);
+    }
     const problem = checkDecision(exec.nodes[nodeId].input.length, d);
     if (problem) return c.json({ error: problem }, 400);
     const v = validate(exec.workflow); // snapshot, bukan file terbaru
     if (!v.ok) return c.json({ errors: v.errors }, 400);
-    return c.json(await resume(store, exec, v.order, d));
+    const updated = prepareResume(store, exec, d, events);
+    if (isAsyncReq(c)) {
+      const snapshot = structuredClone(updated);
+      void Promise.resolve()
+        .then(() => finishResume(store, updated, v.order, knowledge, events))
+        .catch((err) => console.error(`async approve gagal: ${err instanceof Error ? err.message : err}`));
+      return c.json(snapshot, 202);
+    }
+    return c.json(await finishResume(store, updated, v.order, knowledge, events));
+  });
+
+  // ---------- HTTP API Knowledge (/knowledge/*) ----------
+
+  app.get('/knowledge', (c) => c.json(knowledge.listCollections()));
+
+  app.put('/knowledge/:collectionId', async (c) => {
+    const text = await readBodyText(c);
+    let raw: unknown;
+    try {
+      raw = text ? JSON.parse(text) : undefined;
+    } catch {
+      raw = undefined;
+    }
+    return c.json(await knowledge.putCollection(c.req.param('collectionId')!, raw));
+  });
+
+  app.delete('/knowledge/:collectionId', (c) => {
+    if (!knowledge.deleteCollection(c.req.param('collectionId')!)) {
+      return c.json({ error: 'koleksi tidak ditemukan' }, 404);
+    }
+    return c.body(null, 204);
+  });
+
+  app.get('/knowledge/:collectionId/docs', (c) => c.json(knowledge.listDocs(c.req.param('collectionId')!)));
+
+  app.get('/knowledge/:collectionId/docs/:docId', (c) =>
+    c.json(knowledge.getDoc(c.req.param('collectionId')!, c.req.param('docId')!)),
+  );
+
+  app.put('/knowledge/:collectionId/docs/:docId', async (c) => {
+    const text = await readBodyText(c);
+    let parsed: unknown;
+    try {
+      parsed = text ? JSON.parse(text) : undefined;
+    } catch {
+      return c.json({ error: 'body harus JSON berisi { content }' }, 400);
+    }
+    if (!parsed || typeof parsed !== 'object' || typeof (parsed as { content?: unknown }).content !== 'string') {
+      return c.json({ error: 'field "content" wajib bertipe string' }, 400);
+    }
+    return c.json(await knowledge.putDoc(c.req.param('collectionId')!, c.req.param('docId')!, (parsed as { content: string }).content));
+  });
+
+  app.delete('/knowledge/:collectionId/docs/:docId', (c) => {
+    const res = knowledge.deleteDoc(c.req.param('collectionId')!, c.req.param('docId')!);
+    if (!res.deleted) return c.json({ error: 'dokumen tidak ditemukan' }, 404);
+    return c.body(null, 204);
+  });
+
+  app.post('/knowledge/:collectionId/search', async (c) => {
+    const text = await readBodyText(c);
+    let body: { query?: unknown; topK?: unknown } | undefined;
+    try {
+      body = text ? (JSON.parse(text) as { query?: unknown; topK?: unknown }) : undefined;
+    } catch {
+      return c.json({ error: 'body harus JSON' }, 400);
+    }
+    if (!body || typeof body.query !== 'string') {
+      return c.json({ error: 'field "query" wajib bertipe string' }, 400);
+    }
+    const topK = body.topK === undefined ? 5 : Number(body.topK);
+    return c.json(await knowledge.search(c.req.param('collectionId')!, body.query, topK));
   });
 
   return app;

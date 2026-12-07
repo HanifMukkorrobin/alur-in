@@ -14,17 +14,20 @@
   const outCount = $derived(run?.output ? Object.values(run.output).flat().length : 0);
   const hasError = $derived(view.errorNodes.has(id));
   const isSkipped = $derived(run?.status === 'skipped');
+  const isRunning = $derived(run?.status === 'running');
   const summary = $derived(summarizeParams(data.type, data.params, view.workflowId ?? undefined));
   const multiOutput = $derived(spec.outputs.length > 1);
 
   const borderClass = $derived(
     hasError
       ? 'border-2 border-fail bg-[#FEF2F2] shadow-[0_3px_10px_rgba(220,38,38,0.14)]'
-      : selected
-        ? 'border-2 border-pine-900 bg-surface shadow-[0_4px_12px_rgba(27,59,47,0.14)]'
-        : isSkipped
-          ? 'border border-dashed border-[#64748B] bg-[#F8FAFC] shadow-[0_1px_2px_rgba(22,36,29,0.04)]'
-          : 'border border-border-strong bg-surface shadow-[0_1px_3px_rgba(22,36,29,0.06)] hover:border-pine-700',
+      : isRunning
+        ? 'border-2 border-coral bg-[#FFF7F5] shadow-[0_3px_12px_rgba(200,75,49,0.18)]'
+        : selected
+          ? 'border-2 border-pine-900 bg-surface shadow-[0_4px_12px_rgba(27,59,47,0.14)]'
+          : isSkipped
+            ? 'border border-dashed border-[#64748B] bg-[#F8FAFC] shadow-[0_1px_2px_rgba(22,36,29,0.04)]'
+            : 'border border-border-strong bg-surface shadow-[0_1px_3px_rgba(22,36,29,0.06)] hover:border-pine-700',
   );
 
   const headerClass = $derived(
@@ -83,7 +86,12 @@
 
   {#if run}
     <div class="flex items-center justify-between gap-2 rounded-b-[5px] border-t border-border/80 bg-surface-subtle/70 px-3 py-1.5 font-mono text-[11px] tabular-nums">
-      {#if run.status === 'success'}
+      {#if run.status === 'running'}
+        <span class="inline-flex items-center gap-1 font-medium text-[#9A3412]">
+          <Icon icon="lucide:loader-circle" class="size-3.5 animate-spin" />
+          running
+        </span>
+      {:else if run.status === 'success'}
         <span class="inline-flex items-center gap-1 font-medium text-ok">
           <Icon icon="lucide:circle-check" class="size-3.5" />
           success

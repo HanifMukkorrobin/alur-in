@@ -15,6 +15,8 @@ from fastapi import FastAPI
 
 from alur_engine.app import create_app
 from alur_engine.engine import flush_notifications, notify
+from alur_engine.events import EventBus
+from alur_engine.knowledge import KnowledgeStore
 from alur_engine.net import env_int, set_active_engine_port
 from alur_engine.scheduler import Scheduler
 from alur_engine.store import Store
@@ -28,16 +30,30 @@ def create_configured_app() -> FastAPI:
 
     workflows_dir = Path(os.environ.get("WORKFLOWS_DIR") or (_REPO_ROOT / "workflows"))
     db_path = os.environ.get("DB_PATH") or str(_ENGINE_DIR / "data" / "executions.db")
+    knowledge_dir = Path(os.environ.get("KNOWLEDGE_DIR") or (_REPO_ROOT / "knowledge"))
+    knowledge_db_path = os.environ.get("KNOWLEDGE_DB_PATH") or str(_ENGINE_DIR / "data" / "knowledge.db")
     port = env_int("PORT", 5050)
     set_active_engine_port(port)
 
     store = Store(workflows_dir=workflows_dir, db_path=db_path)
-    scheduler = Scheduler(store=store, watch_dir=workflows_dir)
+    knowledge = KnowledgeStore(
+        knowledge_dir=knowledge_dir,
+        db_path=knowledge_db_path,
+        get_shared_credential=store.get_shared_credential,
+    )
+    events = EventBus()
+    scheduler = Scheduler(store=store, watch_dir=workflows_dir, knowledge=knowledge, events=events)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         for e in store.interrupted:
             notify(e, "failed")
+
+        try:
+            await knowledge.sync_all()
+        except Exception as exc:
+            print(f"knowledge sync awal gagal: {exc}", file=sys.stderr)
+        knowledge.start_watch()
 
         scheduler.sync_all()
         scheduler.start_watch()
@@ -67,12 +83,14 @@ def create_configured_app() -> FastAPI:
             yield
         finally:
             scheduler.stop_all()
+            knowledge.stop_watch()
             if retention_task is not None:
                 retention_task.cancel()
             await flush_notifications()
+            knowledge.close()
             store.close()
 
-    return create_app(store, scheduler=scheduler, lifespan=lifespan)
+    return create_app(store, scheduler=scheduler, lifespan=lifespan, knowledge=knowledge, events=events)
 
 
 def run() -> None:

@@ -619,56 +619,136 @@
                     "default": [],
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "properties": {
-                        "name": {
-                          "type": "string",
-                          "pattern": "^[a-zA-Z0-9_-]{1,64}$"
-                        },
-                        "description": {
-                          "type": "string"
-                        },
-                        "inputSchema": {
-                          "default": {
-                            "type": "object",
-                            "properties": {}
-                          },
+                      "anyOf": [
+                        {
                           "type": "object",
-                          "propertyNames": {
-                            "type": "string"
+                          "properties": {
+                            "kind": {
+                              "default": "http",
+                              "type": "string",
+                              "const": "http"
+                            },
+                            "name": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "inputSchema": {
+                              "default": {
+                                "type": "object",
+                                "properties": {}
+                              },
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            },
+                            "method": {
+                              "default": "POST",
+                              "type": "string",
+                              "enum": [
+                                "GET",
+                                "POST",
+                                "PUT",
+                                "PATCH",
+                                "DELETE"
+                              ]
+                            },
+                            "url": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "credential": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "credentialHeader": {
+                              "type": "string",
+                              "minLength": 1
+                            }
                           },
-                          "additionalProperties": {}
+                          "required": [
+                            "name",
+                            "description",
+                            "url"
+                          ],
+                          "additionalProperties": false
                         },
-                        "method": {
-                          "default": "POST",
-                          "type": "string",
-                          "enum": [
-                            "GET",
-                            "POST",
-                            "PUT",
-                            "PATCH",
-                            "DELETE"
-                          ]
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "workflow"
+                            },
+                            "name": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "inputSchema": {
+                              "default": {
+                                "type": "object",
+                                "properties": {}
+                              },
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            },
+                            "workflowId": {
+                              "type": "string",
+                              "pattern": "^[\\w-]+$"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "name",
+                            "description",
+                            "workflowId"
+                          ],
+                          "additionalProperties": false
                         },
-                        "url": {
-                          "type": "string",
-                          "minLength": 1
-                        },
-                        "credential": {
-                          "type": "string",
-                          "minLength": 1
-                        },
-                        "credentialHeader": {
-                          "type": "string",
-                          "minLength": 1
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "knowledge"
+                            },
+                            "name": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "collection": {
+                              "type": "string",
+                              "pattern": "^[\\w-]+$"
+                            },
+                            "topK": {
+                              "default": 5,
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 20
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "name",
+                            "description",
+                            "collection"
+                          ],
+                          "additionalProperties": false
                         }
-                      },
-                      "required": [
-                        "name",
-                        "description",
-                        "url"
-                      ],
-                      "additionalProperties": false
+                      ]
                     }
                   }
                 },
@@ -676,6 +756,143 @@
                   "provider",
                   "model",
                   "prompt"
+                ],
+                "additionalProperties": false
+              },
+              "position": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "params"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[\\w-]+$"
+              },
+              "type": {
+                "type": "string",
+                "const": "executeWorkflow"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "workflowId": {
+                    "type": "string",
+                    "pattern": "^[\\w-]+$"
+                  },
+                  "mode": {
+                    "default": "batch",
+                    "type": "string",
+                    "enum": [
+                      "batch",
+                      "perItem"
+                    ]
+                  },
+                  "field": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "workflowId"
+                ],
+                "additionalProperties": false
+              },
+              "position": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "params"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[\\w-]+$"
+              },
+              "type": {
+                "type": "string",
+                "const": "knowledge"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "operation": {
+                    "default": "search",
+                    "type": "string",
+                    "enum": [
+                      "search",
+                      "upsert",
+                      "delete"
+                    ]
+                  },
+                  "collection": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "query": {
+                    "type": "string"
+                  },
+                  "topK": {
+                    "default": 5,
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  },
+                  "docId": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "field": {
+                    "default": "knowledge",
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "collection"
                 ],
                 "additionalProperties": false
               },

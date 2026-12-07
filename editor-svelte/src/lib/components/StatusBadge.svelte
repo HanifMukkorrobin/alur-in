@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
+
   type Props = {
     status: 'running' | 'success' | 'failed' | 'skipped' | 'waiting';
   };
@@ -15,5 +17,8 @@
 </script>
 
 <span class="inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] font-semibold {styleMap[status]}">
+  {#if status === 'running'}
+    <Icon icon="lucide:loader-circle" class="size-3 animate-spin" />
+  {/if}
   {status}
 </span>

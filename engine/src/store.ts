@@ -58,6 +58,9 @@ export function createStore(opts: { workflowsDir: string; dbPath: string }) {
 
   const insertExec = db.prepare('INSERT OR REPLACE INTO executions (id, workflow_id, started_at, data, status, finished_at) VALUES (?, ?, ?, ?, ?, ?)');
   const selectExec = db.prepare('SELECT data FROM executions WHERE id = ?');
+  const selectExecMeta = db.prepare('SELECT status, workflow_id AS workflowId FROM executions WHERE id = ?');
+  const deleteExecStmt = db.prepare("DELETE FROM executions WHERE id = ? AND status != 'running' RETURNING workflow_id AS workflowId");
+  const clearExecStmt = db.prepare("DELETE FROM executions WHERE workflow_id = ? AND status IN ('success', 'failed') RETURNING id");
   const pruneExec = db.prepare("DELETE FROM executions WHERE status IN ('success', 'failed') AND finished_at < ?");
   const cols = 'id, workflow_id AS workflowId, status, started_at AS startedAt, finished_at AS finishedAt';
   const listAll = db.prepare(`SELECT ${cols} FROM executions ORDER BY started_at DESC, rowid DESC LIMIT ?`);
@@ -69,14 +72,22 @@ export function createStore(opts: { workflowsDir: string; dbPath: string }) {
   const interruptedExecs: Execution[] = [];
   for (const row of interrupted) {
     const e = JSON.parse(row.data) as Execution;
+    const msg = 'engine berhenti sebelum Execution selesai';
     e.status = 'failed';
-    e.error = 'engine berhenti sebelum Execution selesai';
+    e.error = msg;
     e.finishedAt = new Date().toISOString();
+    for (const run of Object.values(e.nodes)) {
+      if (run.status === 'running') {
+        run.status = 'failed';
+        run.error = msg;
+      }
+    }
     saveExecution(e);
     interruptedExecs.push(e);
   }
 
   return {
+    workflowsDir: opts.workflowsDir,
     /** Execution yang barusan ditandai `failed` karena engine sempat mati. */
     interrupted: interruptedExecs,
     listWorkflows() {
@@ -133,6 +144,20 @@ export function createStore(opts: { workflowsDir: string; dbPath: string }) {
       if (!val) throw new Error(`credential "${name}" tidak ditemukan di environment workflow "${workflowId}"`);
       return val;
     },
+    /** Baca nilai Credential bersama dari `<workflowsDir>/.env`. */
+    getSharedCredential(name: string): string {
+      const val = readEnvFile(envFile())[name];
+      if (!val) throw new Error(`credential "${name}" tidak ditemukan di workflows/.env`);
+      return val;
+    },
+    /** Daftar nama Credential bersama di `<workflowsDir>/.env` (tanpa nilai secret). */
+    listSharedCredentials(): CredentialInfo[] {
+      const shared = readEnvFile(envFile());
+      return Object.entries(shared)
+        .filter(([, v]) => Boolean(v))
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([name]) => ({ name, scope: 'shared' as const }));
+    },
     /** Daftar nama Credential yang tersedia (tanpa nilai secret) untuk ditampilkan Editor. */
     listCredentials(workflowId: string): CredentialInfo[] {
       const perWf = readEnvFile(envFile(workflowId));
@@ -149,6 +174,19 @@ export function createStore(opts: { workflowsDir: string; dbPath: string }) {
     getExecution(id: string): Execution | undefined {
       const row = selectExec.get(id) as { data: string } | undefined;
       return row && JSON.parse(row.data);
+    },
+    deleteExecution(id: string): { status: 'deleted'; workflowId: string } | { status: 'not_found' | 'running' } {
+      const existing = selectExecMeta.get(id) as { status: string; workflowId: string } | undefined;
+      if (!existing) return { status: 'not_found' };
+      if (existing.status === 'running') return { status: 'running' };
+      const removed = deleteExecStmt.get(id) as { workflowId: string } | undefined;
+      if (!removed) return { status: 'running' };
+      return { status: 'deleted', workflowId: removed.workflowId };
+    },
+    clearExecutions(workflowId: string): string[] {
+      checkId(workflowId);
+      const rows = clearExecStmt.all(workflowId) as { id: string }[];
+      return rows.map((r) => r.id);
     },
     /** Hapus Execution `success`/`failed` yang selesai lebih dari `days` hari lalu; return jumlah terhapus. */
     pruneExecutions(days: number): number {

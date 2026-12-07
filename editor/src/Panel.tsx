@@ -9,6 +9,7 @@ import {
   type Execution,
   type Field,
   type Item,
+  type KnowledgeCollectionSummary,
   type NodeRun,
   type RunField,
   type ToolCall,
@@ -18,12 +19,15 @@ import type { FlowNode } from './AlurNode.tsx';
 
 type Props = {
   workflowId: string;
+  workflows: { id: string; name: string | null }[];
+  collections: KnowledgeCollectionSummary[];
   node: FlowNode | null;
   nodes: FlowNode[];
   setNodes: Dispatch<SetStateAction<FlowNode[]>>;
   setEdges: Dispatch<SetStateAction<Edge[]>>;
   setSelectedId: (id: string | null) => void;
   onFocusNode: (id: string) => void;
+  onOpenExecution: (id: string) => void;
   errors: ValidationError[];
   exec: Execution | null;
   credentials: CredentialInfo[];
@@ -33,6 +37,8 @@ type Props = {
   onCloseMobile: () => void;
   /** Kirim keputusan Approval untuk Execution yang sedang `waiting`. */
   onDecide: (d: Decision) => Promise<void>;
+  /** Hapus Execution yang sedang dilihat. */
+  onDeleteExecution?: (id: string) => Promise<void>;
 };
 
 function CopyButton({ value, label }: { value: string; label: string }) {
@@ -130,6 +136,7 @@ function StatusBadge({ status }: { status: 'running' | 'success' | 'failed' | 's
   }[status];
   return (
     <span className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${styles}`}>
+      {status === 'running' && <Icon icon="lucide:loader-circle" className="size-3 animate-spin" />}
       {status}
     </span>
   );
@@ -243,7 +250,7 @@ function ApprovalForm({ run, onDecide }: { run: NodeRun; onDecide: (d: Decision)
 }
 
 /** Panggilan Tool milik Agent Node, dicatat engine per Item. */
-function ToolCalls({ calls }: { calls: ToolCall[] }) {
+function ToolCalls({ calls, onOpenExecution }: { calls: ToolCall[]; onOpenExecution: (id: string) => void }) {
   return (
     <div className="space-y-1.5">
       <div className="text-[12px] font-semibold text-ink">Panggilan Tool ({calls.length})</div>
@@ -256,6 +263,18 @@ function ToolCalls({ calls }: { calls: ToolCall[] }) {
             </span>
             <span className={c.status >= 200 && c.status < 400 ? 'text-ok' : 'text-fail'}>{c.status || 'error'}</span>
           </summary>
+          {c.childExecutionId && (
+            <div className="flex items-center justify-between border-t border-border bg-surface px-2.5 py-1.5 text-[11px]">
+              <span className="font-mono text-ink-muted truncate">Execution anak: {c.childExecutionId}</span>
+              <button
+                type="button"
+                onClick={() => onOpenExecution(c.childExecutionId!)}
+                className="shrink-0 rounded border border-border-strong bg-canvas px-2 py-0.5 font-semibold text-ink hover:border-pine-700"
+              >
+                Buka
+              </button>
+            </div>
+          )}
           <pre className="max-h-48 overflow-auto border-t border-border bg-surface p-2 font-mono text-[11px] text-ink">
             {JSON.stringify({ args: c.args, response: c.response }, null, 2)}
           </pre>
@@ -270,12 +289,16 @@ function ParamField({
   field,
   value,
   workflowId,
+  workflows,
+  collections,
   credentials,
   onChange,
 }: {
   field: Field;
   value: unknown;
   workflowId: string;
+  workflows: { id: string; name: string | null }[];
+  collections: KnowledgeCollectionSummary[];
   credentials: CredentialInfo[];
   onChange: (v: unknown) => void;
 }) {
@@ -332,6 +355,38 @@ function ParamField({
             <option key={o}>{o}</option>
           ))}
         </select>
+      ) : field.kind === 'workflow' ? (
+        <select value={String(value ?? '')} onChange={(e) => commit(e.target.value)} className={`${inputClass} font-mono text-[12px]`}>
+          <option value="">— Pilih Workflow —</option>
+          {workflows.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name ? `${w.id} — ${w.name}` : w.id}
+              {w.id === workflowId ? ' (workflow ini)' : ''}
+            </option>
+          ))}
+        </select>
+      ) : field.kind === 'collection' ? (
+        <>
+          <input
+            list={listId}
+            value={text}
+            onFocus={() => setFocused(true)}
+            onChange={(e) => setText(e.target.value)}
+            onBlur={() => {
+              setFocused(false);
+              commit(text);
+            }}
+            placeholder="pilih atau tulis id koleksi"
+            className={`${inputClass} font-mono text-[12px]`}
+          />
+          <datalist id={listId}>
+            {collections.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.hasEmbedding ? 'Hybrid' : 'FTS5'})
+              </option>
+            ))}
+          </datalist>
+        </>
       ) : field.kind === 'number' ? (
         <input
           type="number"
@@ -402,12 +457,15 @@ function ParamField({
 
 export function Panel({
   workflowId,
+  workflows,
+  collections,
   node,
   nodes,
   setNodes,
   setEdges,
   setSelectedId,
   onFocusNode,
+  onOpenExecution,
   errors,
   exec,
   credentials,
@@ -416,11 +474,14 @@ export function Panel({
   mobileOpen,
   onCloseMobile,
   onDecide,
+  onDeleteExecution,
 }: Props) {
   const [idDraft, setIdDraft] = useState<{ for: string; value: string } | null>(null);
   const [renameError, setRenameError] = useState('');
   const [nodeTab, setNodeTab] = useState<'params' | 'items'>('params');
   const [wfTab, setWfTab] = useState<'input' | 'output'>('input');
+  const [confirmDeleteExecId, setConfirmDeleteExecId] = useState<string | null>(null);
+  const [deletingExec, setDeletingExec] = useState(false);
 
   let jsonError = '';
   try {
@@ -491,20 +552,55 @@ export function Panel({
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           <ErrorList errors={errors} onFocusNode={onFocusNode} />
 
-          {waitingAt && (
-            <div className="flex items-center justify-between gap-2 rounded-[5px] border border-[#99F6E4] bg-[#F0FDFA] px-3 py-2.5 text-[12px] text-[#115E59]">
-              <span>
-                Execution menunggu keputusan di <code className="font-mono font-semibold">{waitingAt}</code>.
+          {exec?.parentExecutionId && (
+            <div className="flex items-center justify-between gap-2 rounded-[5px] border border-border bg-surface-subtle px-3 py-2 text-[12px] text-ink">
+              <span className="truncate">
+                Dipanggil oleh Execution <code className="font-mono font-semibold">{exec.parentExecutionId.slice(0, 8)}</code>
               </span>
               <button
                 type="button"
-                onClick={() => onFocusNode(waitingAt)}
-                className="inline-flex shrink-0 items-center gap-1 rounded border border-[#0D9488]/40 bg-white px-2 py-0.5 font-semibold hover:bg-[#CCFBF1]"
+                onClick={() => onOpenExecution(exec.parentExecutionId!)}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-border-strong bg-surface px-2 py-0.5 font-semibold hover:border-pine-700"
               >
-                <Icon icon="lucide:user-check" className="size-3" /> Putuskan
+                Buka Induk
               </button>
             </div>
           )}
+
+          {waitingAt && (() => {
+            const waitNodeDef = exec?.workflow.nodes.find((n) => n.id === waitingAt);
+            const waitChildId = exec?.nodes[waitingAt]?.meta?.waitingChildExecutionId;
+            if (waitNodeDef?.type === 'executeWorkflow' && waitChildId) {
+              return (
+                <div className="flex items-center justify-between gap-2 rounded-[5px] border border-[#99F6E4] bg-[#F0FDFA] px-3 py-2.5 text-[12px] text-[#115E59]">
+                  <span>
+                    Menunggu Approval di Sub-Workflow pada <code className="font-mono font-semibold">{waitingAt}</code>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenExecution(waitChildId)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-[#0D9488]/40 bg-white px-2 py-0.5 font-semibold hover:bg-[#CCFBF1]"
+                  >
+                    <Icon icon="lucide:user-check" className="size-3" /> Buka Approval di Sub-Workflow
+                  </button>
+                </div>
+              );
+            }
+            return (
+              <div className="flex items-center justify-between gap-2 rounded-[5px] border border-[#99F6E4] bg-[#F0FDFA] px-3 py-2.5 text-[12px] text-[#115E59]">
+                <span>
+                  Execution menunggu keputusan di <code className="font-mono font-semibold">{waitingAt}</code>.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onFocusNode(waitingAt)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[#0D9488]/40 bg-white px-2 py-0.5 font-semibold hover:bg-[#CCFBF1]"
+                >
+                  <Icon icon="lucide:user-check" className="size-3" /> Putuskan
+                </button>
+              </div>
+            );
+          })()}
 
           {wfTab === 'input' ? (
             <>
@@ -553,12 +649,69 @@ export function Panel({
             </>
           ) : exec ? (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-[11px] text-ink-muted tabular-nums">
                   {new Date(exec.startedAt).toLocaleString('id-ID')}
                 </span>
-                <StatusBadge status={exec.status} />
+                <div className="flex items-center gap-1.5">
+                  <StatusBadge status={exec.status} />
+                  {onDeleteExecution && exec.status !== 'running' && confirmDeleteExecId !== exec.id && (
+                    <button
+                      type="button"
+                      disabled={deletingExec}
+                      onClick={async () => {
+                        if (exec.status === 'waiting') {
+                          setConfirmDeleteExecId(exec.id);
+                          return;
+                        }
+                        setDeletingExec(true);
+                        try {
+                          await onDeleteExecution(exec.id);
+                        } finally {
+                          setDeletingExec(false);
+                        }
+                      }}
+                      aria-label="Hapus Execution"
+                      title="Hapus riwayat Execution ini"
+                      className="inline-flex items-center gap-1 rounded border border-border-strong bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:border-fail/50 hover:text-fail disabled:opacity-50"
+                    >
+                      <Icon icon="lucide:trash" className="size-3" />
+                      Hapus
+                    </button>
+                  )}
+                </div>
               </div>
+              {onDeleteExecution && exec.status === 'waiting' && confirmDeleteExecId === exec.id && (
+                <div className="flex items-center justify-between gap-2 rounded-[5px] border border-fail/35 bg-[#FEF2F2] px-2.5 py-1.5 text-[11px]">
+                  <span className="font-medium text-fail">Hapus Execution waiting?</span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={deletingExec}
+                      onClick={async () => {
+                        setDeletingExec(true);
+                        try {
+                          await onDeleteExecution(exec.id);
+                          setConfirmDeleteExecId(null);
+                        } finally {
+                          setDeletingExec(false);
+                        }
+                      }}
+                      className="rounded bg-fail px-2 py-0.5 font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
+                    >
+                      {deletingExec ? '…' : 'Hapus'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingExec}
+                      onClick={() => setConfirmDeleteExecId(null)}
+                      className="rounded px-1.5 py-0.5 font-medium text-ink-muted hover:text-ink"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </div>
+              )}
               {exec.error && (
                 <p className="rounded-[5px] border border-fail/30 bg-[#FEF2F2] p-2.5 font-mono text-[11px] text-fail whitespace-pre-wrap">
                   {exec.error}
@@ -595,6 +748,9 @@ export function Panel({
         const params = { ...n.data.params };
         if (value === undefined) delete params[key];
         else params[key] = value;
+        if (n.data.type === 'executeWorkflow' && key === 'mode' && value === 'batch') {
+          delete params.field;
+        }
         return { ...n, data: { ...n.data, params } };
       }),
     );
@@ -685,8 +841,20 @@ export function Panel({
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        {run?.status === 'waiting' && exec?.status === 'waiting' && (
+        {node.data.type === 'approval' && run?.status === 'waiting' && exec?.status === 'waiting' && (
           <ApprovalForm key={`${exec.id}:${node.id}`} run={run} onDecide={onDecide} />
+        )}
+        {node.data.type === 'executeWorkflow' && run?.status === 'waiting' && exec?.status === 'waiting' && run.meta?.waitingChildExecutionId && (
+          <div className="flex items-center justify-between gap-2 rounded-[6px] border border-[#99F6E4] bg-[#F0FDFA] p-3 text-[12px] text-[#115E59]">
+            <span>Sub-Workflow sedang menunggu persetujuan.</span>
+            <button
+              type="button"
+              onClick={() => onOpenExecution(run.meta!.waitingChildExecutionId!)}
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-[#0D9488]/40 bg-white px-2.5 py-1 font-semibold hover:bg-[#CCFBF1]"
+            >
+              <Icon icon="lucide:user-check" className="size-3.5" /> Buka Approval di Sub-Workflow
+            </button>
+          </div>
         )}
         <ErrorList title="Error Node" errors={nodeErrors} />
         <ErrorList title="Error Workflow Lainnya" errors={otherErrors} onFocusNode={onFocusNode} />
@@ -717,16 +885,29 @@ export function Panel({
               </div>
             )}
 
-            {spec.fields.map((f) => (
-              <ParamField
-                key={`${node.id}:${f.key}`}
-                field={f}
-                value={node.data.params[f.key]}
-                workflowId={workflowId}
-                credentials={credentials}
-                onChange={(v) => setParam(f.key, v)}
-              />
-            ))}
+            {spec.fields
+              .filter((f) => {
+                if (node.data.type === 'executeWorkflow' && f.key === 'field' && node.data.params.mode !== 'perItem') return false;
+                if (node.data.type === 'knowledge') {
+                  const op = String(node.data.params.operation ?? 'search');
+                  if (op === 'search' && (f.key === 'docId' || f.key === 'content')) return false;
+                  if (op === 'upsert' && (f.key === 'query' || f.key === 'topK')) return false;
+                  if (op === 'delete' && (f.key === 'query' || f.key === 'topK' || f.key === 'content')) return false;
+                }
+                return true;
+              })
+              .map((f) => (
+                <ParamField
+                  key={`${node.id}:${f.key}`}
+                  field={f}
+                  value={node.data.params[f.key]}
+                  workflowId={workflowId}
+                  workflows={workflows}
+                  collections={collections}
+                  credentials={credentials}
+                  onChange={(v) => setParam(f.key, v)}
+                />
+              ))}
 
             {spec.fields.length === 0 && node.data.type !== 'webhookTrigger' && (
               <p className="rounded-[5px] border border-dashed border-border-strong bg-surface-subtle px-3 py-2.5 text-[12px] text-ink-muted">
@@ -762,7 +943,35 @@ export function Panel({
                 Diputuskan: {run.meta.decision.approved.length} disetujui · {run.meta.decision.rejected.length} ditolak
               </p>
             )}
-            {node.data.type === 'agent' && run.meta?.toolCalls && <ToolCalls calls={run.meta.toolCalls} />}
+            {node.data.type === 'agent' && run.meta?.toolCalls && (
+              <ToolCalls calls={run.meta.toolCalls} onOpenExecution={onOpenExecution} />
+            )}
+            {node.data.type === 'executeWorkflow' && run.meta?.childExecutions && (
+              <div className="space-y-1.5">
+                <div className="text-[12px] font-semibold text-ink">Execution Sub-Workflow ({run.meta.childExecutions.length})</div>
+                {run.meta.childExecutions.map((c) => (
+                  <div key={c.executionId} className="flex items-center justify-between gap-2 rounded-[5px] border border-border bg-surface-subtle px-2.5 py-1.5 text-[11px]">
+                    <div className="min-w-0">
+                      <div className="truncate font-mono font-semibold text-ink">
+                        {c.itemIndex !== undefined ? `Item ${c.itemIndex} · ` : ''}
+                        {c.workflowId}
+                      </div>
+                      <div className="truncate font-mono text-[10px] text-ink-muted">{c.executionId}</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <StatusBadge status={c.status} />
+                      <button
+                        type="button"
+                        onClick={() => onOpenExecution(c.executionId)}
+                        className="rounded border border-border-strong bg-surface px-2 py-0.5 font-semibold text-ink hover:border-pine-700"
+                      >
+                        Buka
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             {run.error && (
               <p className="rounded-[5px] border border-fail/30 bg-[#FEF2F2] p-2.5 font-mono text-[11px] text-fail whitespace-pre-wrap">
                 {run.error}

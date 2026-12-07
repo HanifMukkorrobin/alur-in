@@ -19,6 +19,7 @@
     type Decision,
     type Execution,
     type ExecutionSummary,
+    type KnowledgeCollectionSummary,
     type NodeType,
     type ValidationError,
     type Workflow,
@@ -27,6 +28,7 @@
   import Icon from './Icon.svelte';
   import Panel from './Panel.svelte';
   import Sidebar from './Sidebar.svelte';
+  import { applyExecutionEvent, createExecutionSocket, type ExecutionEvent, type ExecutionSocket } from '../ws.ts';
 
   function fromWorkflow(wf: Workflow): { nodes: FlowNode[]; edges: Edge[] } {
     return {
@@ -61,11 +63,36 @@
   const nodeTypes: NodeTypes = { alur: AlurNode as unknown as NodeTypes[string] };
 
   const execMessage = (e: Execution) =>
-    e.status === 'success'
-      ? 'Execution sukses'
-      : e.status === 'waiting'
-        ? 'Execution menunggu approval'
-        : `Execution gagal: ${e.error}`;
+    e.status === 'running'
+      ? 'Menjalankan…'
+      : e.status === 'success'
+        ? 'Execution sukses'
+        : e.status === 'waiting'
+          ? 'Execution menunggu approval'
+          : `Execution gagal: ${e.error}`;
+
+  const toSummary = (e: Execution): ExecutionSummary => ({
+    id: e.id,
+    workflowId: e.workflowId,
+    status: e.status,
+    startedAt: e.startedAt,
+    ...(e.finishedAt !== undefined && { finishedAt: e.finishedAt }),
+  });
+
+  const upsertExecutionSummary = (list: ExecutionSummary[], item: ExecutionSummary): ExecutionSummary[] => {
+    const idx = list.findIndex((x) => x.id === item.id);
+    if (idx === -1) return [item, ...list];
+    const next = list.slice();
+    next[idx] = item;
+    return next;
+  };
+
+  const findWaitingApprovalNode = (e: Execution): string | undefined =>
+    e.status === 'waiting'
+      ? Object.keys(e.nodes).find(
+          (nid) => e.nodes[nid].status === 'waiting' && e.workflow.nodes.find((n) => n.id === nid)?.type === 'approval',
+        )
+      : undefined;
 
   const { setCenter, getNode, fitView } = useSvelteFlow<FlowNode>();
   const nodesInitialized = useNodesInitialized();
@@ -81,6 +108,7 @@
   let exec = $state<Execution | null>(null);
   let executions = $state<ExecutionSummary[]>([]);
   let credentials = $state<CredentialInfo[]>([]);
+  let collections = $state<KnowledgeCollectionSummary[]>([]);
   let runInputs = $state<Record<string, string>>({});
   let savedSerialized = $state('');
   let dragging = $state(false);
@@ -89,12 +117,14 @@
   let confirmDelete = $state(false);
   let leftDrawer = $state(false);
   let rightDrawer = $state(false);
+  let ws = $state.raw<ExecutionSocket | null>(null);
 
   let lastSerialized = '';
   let fittedForId: string | null = null;
   let openSeq = 0;
   let execSeq = 0;
   let initialized = false;
+  const eventBuffer = new Map<string, ExecutionEvent[]>();
 
   const runInput = $derived((workflowId && runInputs[workflowId]) || '{}');
   function setRunInput(v: string) {
@@ -130,6 +160,10 @@
   );
 
   const selected = $derived(nodes.find((n) => n.id === selectedId) ?? null);
+  const runningNodeId = $derived(
+    exec?.status === 'running' ? Object.keys(exec.nodes).find((nid) => exec?.nodes[nid].status === 'running') : undefined,
+  );
+  const isRunning = $derived(busy || exec?.status === 'running');
   const showStatusStrip = $derived(errors.length > 0 || Boolean(message) || Boolean(exec));
 
   async function refreshWorkflows() {
@@ -153,6 +187,11 @@
   async function refreshCredentials(id: string) {
     const r = await api.listCredentials(id);
     credentials = r.status === 200 && Array.isArray(r.data?.credentials) ? r.data.credentials : [];
+  }
+
+  async function refreshCollections() {
+    const r = await api.listKnowledge();
+    collections = r.status === 200 && Array.isArray(r.data) ? r.data : [];
   }
 
   function show(wf: Workflow, id: string, markSaved: boolean) {
@@ -186,13 +225,107 @@
     void refreshCredentials(id);
   }
 
+  function applyBufferedEvents(initial: Execution): Execution {
+    const buffered = eventBuffer.get(initial.id);
+    if (!buffered || buffered.length === 0) return initial;
+    eventBuffer.delete(initial.id);
+    let cur = initial;
+    for (const ev of buffered) cur = applyExecutionEvent(cur, ev);
+    return cur;
+  }
+
   onMount(() => {
+    void refreshCollections();
     void refreshWorkflows().then((list) => {
       if (list && !initialized && list.length > 0) {
         initialized = true;
         void open(list[0].id);
       }
     });
+
+    const socket = createExecutionSocket({
+      onOpen: () => {
+        const wfId = workflowId;
+        if (wfId) void refreshExecutions(wfId);
+        const curExec = exec;
+        if (curExec && curExec.status === 'running') {
+          void api.getExecution(curExec.id).then((r) => {
+            if (r.status === 200 && r.data && 'nodes' in r.data && exec?.id === r.data.id) {
+              exec = applyBufferedEvents(r.data);
+            }
+          });
+        }
+      },
+      onEvent: (ev) => {
+        const activeWfId = workflowId;
+        if (ev.type === 'execution.started' || ev.type === 'execution.updated' || ev.type === 'execution.finished') {
+          if (activeWfId && ev.workflowId === activeWfId) {
+            executions = upsertExecutionSummary(executions, ev.execution);
+          }
+        } else if (ev.type === 'execution.deleted') {
+          if (activeWfId && ev.workflowId === activeWfId) {
+            executions = executions.filter((x) => x.id !== ev.executionId);
+          }
+          if (exec?.id === ev.executionId) {
+            exec = null;
+            message = 'Execution dihapus';
+          }
+          eventBuffer.delete(ev.executionId);
+          return;
+        } else if (ev.type === 'executions.cleared') {
+          const removedSet = new Set(ev.deletedIds);
+          if (activeWfId && ev.workflowId === activeWfId) {
+            executions = executions.filter((x) => !removedSet.has(x.id));
+          }
+          if (exec && removedSet.has(exec.id)) {
+            exec = null;
+          }
+          for (const id of ev.deletedIds) eventBuffer.delete(id);
+          return;
+        }
+
+        if (!('executionId' in ev)) return;
+        const curExec = exec;
+        if (curExec && curExec.id === ev.executionId) {
+          const next = applyExecutionEvent(curExec, ev);
+          exec = next;
+          if (ev.type === 'execution.updated' && ev.status === 'waiting') {
+            const waitNode = findWaitingApprovalNode(next);
+            if (waitNode) selectNodeFromPanel(waitNode);
+            message = execMessage(next);
+          } else if (ev.type === 'execution.finished') {
+            message = next.parentExecutionId ? `${execMessage(next)} · Execution induk juga diperbarui` : execMessage(next);
+          }
+        } else if (
+          ev.type === 'node.started' ||
+          ev.type === 'node.finished' ||
+          ev.type === 'execution.updated' ||
+          ev.type === 'execution.finished'
+        ) {
+          const buf = eventBuffer.get(ev.executionId) ?? [];
+          buf.push(ev);
+          if (buf.length > 200) buf.shift();
+          eventBuffer.set(ev.executionId, buf);
+          if (eventBuffer.size > 20) {
+            const oldest = eventBuffer.keys().next().value;
+            if (oldest) eventBuffer.delete(oldest);
+          }
+        }
+      },
+    });
+    ws = socket;
+    return () => {
+      socket.close();
+      if (ws === socket) ws = null;
+    };
+  });
+
+  $effect(() => {
+    ws?.setWorkflow(workflowId);
+  });
+
+  $effect(() => {
+    ws?.setExecution(exec?.id ?? null);
   });
 
   // Segarkan daftar nama key `.env` saat jendela kembali aktif.
@@ -236,10 +369,14 @@
         nextAnimated = true;
       } else if (currentExec) {
         const srcRun = currentExec.nodes[e.source];
+        const tgtRun = currentExec.nodes[e.target];
         const handle = e.sourceHandle ?? 'main';
         const outItems = srcRun?.output?.[handle] ?? [];
         if (srcRun?.status === 'skipped' || (srcRun?.status === 'success' && outItems.length === 0)) {
           nextClass = 'edge-skipped';
+        } else if (srcRun?.status === 'success' && tgtRun?.status === 'running') {
+          nextClass = 'edge-running';
+          nextAnimated = true;
         } else if (srcRun?.status === 'success') {
           nextClass = 'edge-active';
         }
@@ -336,20 +473,27 @@
     try {
       if (!(await save())) return;
       const seq = ++execSeq;
+      const useAsync = Boolean(ws?.isConnected());
       message = 'Menjalankan…';
-      const r = await api.run(workflowId!, runInput);
+      const r = await api.run(workflowId!, runInput, { async: useAsync });
       if (seq !== execSeq) return;
       if (r.status === 0) {
         message = 'Engine tidak terjangkau';
         return;
       }
-      if (r.status !== 200 || !r.data || !('nodes' in r.data)) {
+      if ((r.status !== 200 && r.status !== 202) || !r.data || !('nodes' in r.data)) {
         message = `Gagal menjalankan: ${r.data && 'error' in r.data ? r.data.error : r.status}`;
         return;
       }
-      exec = r.data;
-      message = execMessage(r.data);
-      void refreshExecutions(workflowId!);
+      const next = applyBufferedEvents(r.data);
+      exec = next;
+      executions = upsertExecutionSummary(executions, toSummary(next));
+      message = execMessage(next);
+      if (next.status === 'waiting') {
+        const waitNode = findWaitingApprovalNode(next);
+        if (waitNode) selectNodeFromPanel(waitNode);
+      }
+      if (next.status !== 'running') void refreshExecutions(workflowId!);
     } finally {
       busy = false;
     }
@@ -358,19 +502,62 @@
   async function decide(d: Decision) {
     if (!exec) return;
     const seq = ++execSeq;
-    const r = await api.approve(exec.id, d);
+    const useAsync = Boolean(ws?.isConnected());
+    const r = await api.approve(exec.id, d, { async: useAsync });
     if (seq !== execSeq) return;
     if (r.status === 0) {
       message = 'Engine tidak terjangkau';
       return;
     }
-    if (r.status !== 200 || !r.data || !('nodes' in r.data)) {
+    if ((r.status !== 200 && r.status !== 202) || !r.data || !('nodes' in r.data)) {
       message = `Gagal mengirim keputusan: ${r.data && 'error' in r.data ? r.data.error : r.status}`;
       return;
     }
-    exec = r.data;
-    message = execMessage(r.data);
-    void refreshExecutions(r.data.workflowId);
+    const next = applyBufferedEvents(r.data);
+    exec = next;
+    executions = upsertExecutionSummary(executions, toSummary(next));
+    if (next.status === 'running') {
+      message = 'Melanjutkan…';
+    } else {
+      message = next.parentExecutionId ? `${execMessage(next)} · Execution induk juga diperbarui` : execMessage(next);
+      void refreshExecutions(next.workflowId);
+    }
+  }
+
+  async function deleteExecution(id: string) {
+    const r = await api.deleteExecution(id);
+    if (r.status === 0) {
+      message = 'Engine tidak terjangkau';
+      return;
+    }
+    if (r.status !== 204 && r.status !== 404) {
+      const detail = (r.data as { error?: string } | undefined)?.error;
+      message = `Gagal menghapus Execution${detail ? `: ${detail}` : ` (HTTP ${r.status})`}`;
+      return;
+    }
+    executions = executions.filter((x) => x.id !== id);
+    if (exec?.id === id) {
+      exec = null;
+      message = 'Execution dihapus';
+    }
+  }
+
+  async function clearExecutions() {
+    if (!workflowId) return;
+    const r = await api.clearExecutions(workflowId);
+    if (r.status === 0) {
+      message = 'Engine tidak terjangkau';
+      return;
+    }
+    if (r.status !== 200) {
+      message = `Gagal membersihkan riwayat: ${r.data?.error ?? `HTTP ${r.status}`}`;
+      return;
+    }
+    if (exec && (exec.status === 'success' || exec.status === 'failed')) {
+      exec = null;
+    }
+    message = `${r.data.deleted} riwayat Execution dihapus`;
+    void refreshExecutions(workflowId);
   }
 
   async function openExecution(id: string) {
@@ -382,8 +569,22 @@
       return;
     }
     if (r.status === 200 && r.data && 'nodes' in r.data) {
-      exec = r.data;
-      message = `Overlay execution ${new Date(r.data.startedAt).toLocaleTimeString('id-ID')}`;
+      const targetExec = r.data;
+      if (targetExec.workflowId !== workflowId) {
+        const wfRes = await api.getWorkflow(targetExec.workflowId);
+        if (seq !== execSeq) return;
+        if (wfRes.status === 200 && wfRes.data && 'nodes' in wfRes.data) {
+          show(wfRes.data, targetExec.workflowId, true);
+        } else {
+          show(targetExec.workflow, targetExec.workflowId, false);
+        }
+        void refreshExecutions(targetExec.workflowId);
+        void refreshCredentials(targetExec.workflowId);
+      }
+      exec = targetExec;
+      const waitNode = findWaitingApprovalNode(targetExec);
+      if (waitNode) selectNodeFromPanel(waitNode);
+      message = `Overlay execution ${new Date(targetExec.startedAt).toLocaleTimeString('id-ID')}`;
     } else {
       message = `Gagal memuat Execution (HTTP ${r.status})`;
     }
@@ -446,6 +647,10 @@
     onCreateWorkflow={createWorkflow}
     onAddNode={addNode}
     onOpenExecution={openExecution}
+    onDeleteExecution={deleteExecution}
+    onClearExecutions={clearExecutions}
+    knowledgeCount={collections.length}
+    onKnowledgeChanged={() => void refreshCollections()}
   />
 
   <main class="flex min-w-0 flex-1 flex-col">
@@ -523,11 +728,11 @@
             id="btn-run-workflow"
             type="button"
             onclick={run}
-            disabled={busy}
+            disabled={isRunning}
             class="inline-flex items-center gap-1.5 rounded-[5px] bg-coral px-3 py-1.5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-coral-hover disabled:opacity-60 sm:px-3.5"
           >
-            <Icon icon={busy ? 'lucide:loader-circle' : 'lucide:play'} class="size-3.5 {busy ? 'animate-spin' : ''}" />
-            {busy ? 'Menjalankan…' : 'Jalankan'}
+            <Icon icon={isRunning ? 'lucide:loader-circle' : 'lucide:play'} class="size-3.5 {isRunning ? 'animate-spin' : ''}" />
+            {isRunning ? 'Menjalankan…' : 'Jalankan'}
           </button>
 
           <button
@@ -559,15 +764,21 @@
             {#if exec}
               <span
                 class="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums transition-colors duration-200 ease-out {exec.status ===
-                'success'
-                  ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#166534]'
-                  : exec.status === 'failed'
-                    ? 'border-[#FECACA] bg-[#FEE2E2] text-[#991B1B]'
-                    : exec.status === 'waiting'
-                      ? 'border-[#99F6E4] bg-[#CCFBF1] text-[#115E59]'
-                      : 'border-border bg-canvas text-ink-muted'}"
+                'running'
+                  ? 'border-[#FED7AA] bg-[#FFEDD5] text-[#9A3412]'
+                  : exec.status === 'success'
+                    ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#166534]'
+                    : exec.status === 'failed'
+                      ? 'border-[#FECACA] bg-[#FEE2E2] text-[#991B1B]'
+                      : exec.status === 'waiting'
+                        ? 'border-[#99F6E4] bg-[#CCFBF1] text-[#115E59]'
+                        : 'border-border bg-canvas text-ink-muted'}"
               >
-                Execution: {exec.status} · {exec.output.length} item
+                {#if exec.status === 'running'}
+                  <Icon icon="lucide:loader-circle" class="size-3 animate-spin" />
+                {/if}
+                Execution: {exec.status}
+                {runningNodeId ? ` (${runningNodeId})` : ` · ${exec.output.length} item`}
                 <button
                   type="button"
                   onclick={() => {
@@ -653,6 +864,8 @@
   {#if workflowId}
     <Panel
       {workflowId}
+      {workflows}
+      {collections}
       node={selected}
       {nodes}
       {edges}
@@ -660,6 +873,7 @@
       onUpdateEdges={(next) => (edges = next)}
       onSelectNode={selectNodeFromPanel}
       onFocusNode={focusNode}
+      onOpenExecution={openExecution}
       {errors}
       {exec}
       {credentials}
@@ -668,6 +882,7 @@
       mobileOpen={rightDrawer}
       onCloseMobile={() => (rightDrawer = false)}
       onDecide={decide}
+      onDeleteExecution={deleteExecution}
     />
   {/if}
 </div>

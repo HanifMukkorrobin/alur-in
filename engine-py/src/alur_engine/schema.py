@@ -16,7 +16,9 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
+    Discriminator,
     Field,
+    Tag,
 )
 from pydantic import (
     ValidationError as PydanticValidationError,
@@ -123,7 +125,15 @@ class LlmParams(StrictModel):
     reasoning: ReasoningLevel | None = None
 
 
-class ToolDef(StrictModel):
+def _tool_kind(v: Any) -> str:
+    if isinstance(v, dict):
+        kind = v.get("kind", "http")
+        return kind if isinstance(kind, str) else ""
+    return str(getattr(v, "kind", "http"))
+
+
+class HttpToolDef(StrictModel):
+    kind: Literal["http"] = "http"
     name: str = Field(pattern=TOOL_NAME_REGEX)
     description: str
     input_schema: dict[str, Any] = Field(
@@ -136,9 +146,50 @@ class ToolDef(StrictModel):
     credential_header: str | None = Field(default=None, min_length=1, alias="credentialHeader")
 
 
+class WorkflowToolDef(StrictModel):
+    kind: Literal["workflow"]
+    name: str = Field(pattern=TOOL_NAME_REGEX)
+    description: str
+    input_schema: dict[str, Any] = Field(
+        default_factory=lambda: {"type": "object", "properties": {}},
+        alias="inputSchema",
+    )
+    workflow_id: IdStr = Field(alias="workflowId")
+
+
+class KnowledgeToolDef(StrictModel):
+    kind: Literal["knowledge"]
+    name: str = Field(pattern=TOOL_NAME_REGEX)
+    description: str
+    collection: IdStr
+    top_k: int = Field(default=5, ge=1, le=20, alias="topK")
+
+
+ToolDef = Annotated[
+    Annotated[HttpToolDef, Tag("http")] | Annotated[WorkflowToolDef, Tag("workflow")] | Annotated[KnowledgeToolDef, Tag("knowledge")],
+    Discriminator(_tool_kind),
+]
+
+
 class AgentParams(LlmParams):
     max_steps: int = Field(default=10, ge=1, le=50, alias="maxSteps")
     tools: list[ToolDef] = Field(default_factory=list)
+
+
+class ExecuteWorkflowParams(StrictModel):
+    workflow_id: IdStr = Field(alias="workflowId")
+    mode: Literal["batch", "perItem"] = "batch"
+    field: str | None = Field(default=None, min_length=1)
+
+
+class KnowledgeParams(StrictModel):
+    operation: Literal["search", "upsert", "delete"] = "search"
+    collection: str = Field(min_length=1)
+    query: str | None = None
+    top_k: int = Field(default=5, ge=1, le=20, alias="topK")
+    doc_id: str | None = Field(default=None, alias="docId")
+    content: str | None = None
+    field: str = Field(default="knowledge", min_length=1)
 
 
 class ApprovalParams(StrictModel):
@@ -208,6 +259,20 @@ class AgentNode(StrictModel):
     position: Position | None = None
 
 
+class ExecuteWorkflowNode(StrictModel):
+    id: IdStr
+    type: Literal["executeWorkflow"]
+    params: ExecuteWorkflowParams
+    position: Position | None = None
+
+
+class KnowledgeNode(StrictModel):
+    id: IdStr
+    type: Literal["knowledge"]
+    params: KnowledgeParams
+    position: Position | None = None
+
+
 class ApprovalNode(StrictModel):
     id: IdStr
     type: Literal["approval"]
@@ -223,7 +288,19 @@ class ResultNode(StrictModel):
 
 
 WorkflowNode = Annotated[
-    ManualTriggerNode | WebhookTriggerNode | ScheduleTriggerNode | HttpRequestNode | IfNode | MergeNode | CodeNode | LlmNode | AgentNode | ApprovalNode | ResultNode,
+    ManualTriggerNode
+    | WebhookTriggerNode
+    | ScheduleTriggerNode
+    | HttpRequestNode
+    | IfNode
+    | MergeNode
+    | CodeNode
+    | LlmNode
+    | AgentNode
+    | ExecuteWorkflowNode
+    | KnowledgeNode
+    | ApprovalNode
+    | ResultNode,
     Field(discriminator="type"),
 ]
 
@@ -250,6 +327,8 @@ NodeType = Literal[
     "code",
     "llm",
     "agent",
+    "executeWorkflow",
+    "knowledge",
     "approval",
     "result",
 ]
@@ -266,6 +345,8 @@ OUTPUTS: dict[str, list[str]] = {
     "code": ["main"],
     "llm": ["main"],
     "agent": ["main"],
+    "executeWorkflow": ["main"],
+    "knowledge": ["main"],
     "approval": ["approved", "rejected"],
     "result": [],
 }
@@ -407,6 +488,20 @@ def validate(raw_input: Any) -> ValidationResult:
                             {"message": f'node "{n.id}": params.schema tidak valid: {exc}', "node": n.id}
                         )
 
+        if isinstance(n, ExecuteWorkflowNode) and n.params.mode == "batch" and n.params.field is not None:
+            errors.append({"message": f'node "{n.id}": params.field hanya berlaku untuk mode "perItem"', "node": n.id})
+
+        if isinstance(n, KnowledgeNode):
+            if n.params.operation == "search" and not (n.params.query or "").strip():
+                errors.append({"message": f'node "{n.id}": operation "search" butuh params.query', "node": n.id})
+            if n.params.operation == "upsert":
+                if not (n.params.doc_id or "").strip():
+                    errors.append({"message": f'node "{n.id}": operation "upsert" butuh params.docId', "node": n.id})
+                if not (n.params.content or "").strip():
+                    errors.append({"message": f'node "{n.id}": operation "upsert" butuh params.content', "node": n.id})
+            if n.params.operation == "delete" and not (n.params.doc_id or "").strip():
+                errors.append({"message": f'node "{n.id}": operation "delete" butuh params.docId', "node": n.id})
+
         if isinstance(n, AgentNode):
             seen_tools: set[str] = set()
             dup_tool: str | None = None
@@ -417,6 +512,8 @@ def validate(raw_input: Any) -> ValidationResult:
             if dup_tool is not None:
                 errors.append({"message": f'node "{n.id}": nama tool "{dup_tool}" duplikat', "node": n.id})
             for t in n.params.tools:
+                if isinstance(t, KnowledgeToolDef):
+                    continue
                 try:
                     validate_json_schema_obj(t.input_schema)
                 except (ValueError, js_exceptions.SchemaError) as exc:

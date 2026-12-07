@@ -14,12 +14,13 @@ Istilah mengikuti [GLOSSARY.md](../GLOSSARY.md). Keputusan arsitektur ada di [do
 | 4 | Penyempurnaan integrasi | Pola perkaya Item, auth non-Bearer, retry, webhook ber-secret, dan durasi/token tercatat jalan di engine & editor, dengan test integrasi (lihat [Fase 4](#fase-4-penyempurnaan-integrasi)). |
 | 5 | Operasional | Notifikasi failed/waiting, retensi Execution, validasi hasil json, dan sinkron Schedule dari file berjalan di engine, dengan test integrasi (lihat [Fase 5](#fase-5-operasional)). |
 | 6 | Pemisahan Env Workflow & Keamanan | Credential Workflow dipisah ke `workflows/.env` + `workflows/<id>.env` tanpa restart engine, isolasi subprocess `Code Node`, proteksi SSRF & API admin, serta perbaikan edge case berjalan dengan test integrasi (lihat [Fase 6](#fase-6-pemisahan-environment-workflow--penguatan-keamanan)). |
+| 7 | Sub-Workflow & Knowledge Markdown | **7A**: **Sub-Workflow Node** (`executeWorkflow`), nested pause/resume saat **Execution** anak `waiting`, dan **Tool** `workflow` pada **Agent Node** ([ADR 0008](adr/0008-sub-workflow-dan-nested-approval.md)). **7B**: **Knowledge** Markdown + Hybrid Search SQLite (FTS5 + Embedding RRF), **Knowledge Node** (`knowledge`), **Tool** `knowledge` pada **Agent Node**, API `/knowledge/*`, & panel Editor ([ADR 0009](adr/0009-knowledge-markdown-dan-hybrid-search-sqlite.md)). Lihat [SPEC-FASE-7.md](SPEC-FASE-7.md). |
 
 Setiap fase baru dimulai setelah fase sebelumnya selesai.
 
 ## Di luar scope
 
-Multi-user/auth, multi-tenant, queue mode, data binary (termasuk Asset, generate gambar, dan generate video), sistem plugin node, cycle di graph, eksekusi paralel antar cabang, opsi "continue on error", trigger event, Expression berisi JS, credential store terenkripsi, progres eksekusi live, `typeVersion` node, tool Agent lewat MCP (menyusul setelah tool HTTP), node lain sebagai tool Agent ([ADR 0002](adr/0002-satu-input-per-node-kecuali-merge.md)), mengedit Item saat approval, proteksi tumpang-tindih Schedule, dan AI yang menyusun workflow.
+Multi-user/auth, multi-tenant, queue mode, data binary (termasuk Asset, generate gambar, dan generate video), sistem plugin node, cycle di graph, eksekusi paralel antar cabang, opsi "continue on error", trigger event, Expression berisi JS, credential store terenkripsi, `typeVersion` node, tool Agent lewat MCP (menyusul setelah tool HTTP), node individual lain sebagai tool Agent ([ADR 0002](adr/0002-satu-input-per-node-kecuali-merge.md); memanggil Workflow utuh dan Knowledge sebagai Tool Agent masuk Fase 7, lihat [SPEC-FASE-7.md](SPEC-FASE-7.md)), mengedit Item saat approval, proteksi tumpang-tindih Schedule, dan AI yang menyusun workflow.
 
 ## Struktur repo
 
@@ -171,7 +172,7 @@ Catatan tambahan:
 6. Jika semua node selesai, Execution ditandai `success`.
 7. Execution yang masih `running` saat engine start (engine sempat mati di tengah jalan) ditandai `failed` dengan error "engine berhenti sebelum Execution selesai". Hanya `waiting` yang bisa dilanjutkan.
 
-Status node: `success`, `failed`, `skipped`, `waiting`.
+Status node: `running`, `success`, `failed`, `skipped`, `waiting`.
 Status Execution: `running`, `waiting`, `success`, `failed`.
 
 **Output Execution** = Item yang masuk ke Result Node, jika workflow punya Result. Jika tidak punya, output = Item dari node terakhir yang sukses dalam urutan topologis.
@@ -201,11 +202,14 @@ Mulai Fase 6, environment operasional **Engine** (`engine/.env`) dan environment
 | `GET` | `/workflows/:id/credentials` | Daftar nama key Credential yang tersedia beserta cakupannya (`workflow` atau `shared`), tanpa nilai secret. |
 | `PUT` | `/workflows/:id` | Simpan workflow. Mengembalikan `400` + daftar error jika tidak valid. |
 | `DELETE` | `/workflows/:id` | Hapus file workflow. Riwayat Execution tetap disimpan. |
-| `POST` | `/workflows/:id/run` | Jalankan workflow dengan body sebagai Item awal, apa pun jenis Trigger-nya (berguna untuk menguji workflow webhook). Mengembalikan Execution lengkap. |
+| `POST` | `/workflows/:id/run` | Jalankan workflow dengan body sebagai Item awal, apa pun jenis Trigger-nya (berguna untuk menguji workflow webhook). Default sinkron (`200` Execution lengkap); `?async=1` / `?async=true` mengembalikan `202` snapshot awal `running` dan mengirim progres via WebSocket `/ws`. |
 | `ALL` | `/webhook/:workflowId` | Jalankan lewat Webhook Trigger. Menunggu selesai lalu membalas output Execution sebagai JSON (lihat aturan di bawah). |
 | `GET` | `/executions?workflowId=&limit=` | Daftar Execution, terbaru dulu. `limit` bilangan bulat 1..1000 (default 100); nilai lain dibalas `400`. |
 | `GET` | `/executions/:id` | Execution lengkap dengan data per node. |
-| `POST` | `/executions/:id/approve` | Keputusan Approval per Item: `{ approved, rejected }`. Membalas `400` jika keputusan tidak lengkap, `409` jika Execution tidak `waiting`. |
+| `DELETE` | `/executions/:id` | Hapus satu riwayat Execution (`success`, `failed`, `waiting` → `204`; tidak ditemukan → `404`; berstatus `running` → `409`). Menghapus child `waiting` tidak otomatis menghapus parent. |
+| `DELETE` | `/executions?workflowId=` | Bersihkan semua riwayat selesai (`success` dan `failed`) milik `workflowId` (`200` `{ deleted }`; `workflowId` kosong/tidak valid → `400`). Execution `running` dan `waiting` dipertahankan. |
+| `POST` | `/executions/:id/approve` | Keputusan Approval per Item: `{ approved, rejected }`. Membalas `400` jika keputusan tidak lengkap, `409` jika Execution tidak `waiting`. Mendukung `?async=1` / `?async=true` (`202` + progres via `/ws`). |
+| `WS` | `/ws` | WebSocket live update Execution (dilindungi validasi `Host`, `Origin`, & `ENGINE_API_KEY`). Pesan client: `subscribe` / `unsubscribe` (`workflowId?`, `executionId?`), `ping`. Event server: `execution.started`, `execution.updated`, `execution.finished`, `node.started`, `node.finished`, `execution.deleted`, `executions.cleared`. |
 
 Aturan respons webhook:
 - Execution sukses dan menghasilkan 1 Item: dibalas objek Item itu.
@@ -288,7 +292,7 @@ Fase ini menambahkan konsep dari openbot di atas engine yang sudah ada. HTTP Req
 - Execution yang tidak berstatus `waiting` membalas `409` jika endpoint approve dipanggil.
 - Respons `POST /executions/:id/approve` adalah Execution lengkap setelah dilanjutkan, sampai selesai atau sampai berhenti di Approval berikutnya.
 - Webhook yang Execution-nya berhenti di Approval langsung membalas `202` + `{ executionId, status: "waiting" }`.
-- Status node: `success`, `failed`, `skipped`, `waiting`. Status Execution: `running`, `waiting`, `success`, `failed`.
+- Status node: `running`, `success`, `failed`, `skipped`, `waiting`. Status Execution: `running`, `waiting`, `success`, `failed`.
 
 ### Form Prompt di Manual Trigger
 

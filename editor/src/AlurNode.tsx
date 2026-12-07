@@ -23,16 +23,19 @@ export function AlurNode({ id, data, selected }: NodeProps<FlowNode>) {
   const outCount = run?.output ? Object.values(run.output).flat().length : 0;
   const hasError = errorNodes.has(id);
   const isSkipped = run?.status === 'skipped';
+  const isRunning = run?.status === 'running';
   const summary = summarizeParams(data.type, data.params, workflowId ?? undefined);
   const multiOutput = spec.outputs.length > 1;
 
   const borderClass = hasError
     ? 'border-2 border-fail bg-[#FEF2F2] shadow-[0_3px_10px_rgba(220,38,38,0.14)]'
-    : selected
-      ? 'border-2 border-pine-900 bg-surface shadow-[0_4px_12px_rgba(27,59,47,0.14)]'
-      : isSkipped
-        ? 'border border-dashed border-[#64748B] bg-[#F8FAFC] shadow-[0_1px_2px_rgba(22,36,29,0.04)]'
-        : 'border border-border-strong bg-surface shadow-[0_1px_3px_rgba(22,36,29,0.06)] hover:border-pine-700';
+    : isRunning
+      ? 'border-2 border-coral bg-[#FFF7F5] shadow-[0_3px_12px_rgba(200,75,49,0.18)]'
+      : selected
+        ? 'border-2 border-pine-900 bg-surface shadow-[0_4px_12px_rgba(27,59,47,0.14)]'
+        : isSkipped
+          ? 'border border-dashed border-[#64748B] bg-[#F8FAFC] shadow-[0_1px_2px_rgba(22,36,29,0.04)]'
+          : 'border border-border-strong bg-surface shadow-[0_1px_3px_rgba(22,36,29,0.06)] hover:border-pine-700';
 
   const headerClass = isSkipped && !hasError ? 'bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]' : tone.header;
 
@@ -92,6 +95,12 @@ export function AlurNode({ id, data, selected }: NodeProps<FlowNode>) {
 
       {run && (
         <div className="flex items-center justify-between gap-2 rounded-b-[5px] border-t border-border/80 bg-surface-subtle/70 px-3 py-1.5 font-mono text-[11px] tabular-nums">
+          {run.status === 'running' && (
+            <span className="inline-flex items-center gap-1 font-medium text-[#9A3412]">
+              <Icon icon="lucide:loader-circle" className="size-3.5 animate-spin" />
+              running
+            </span>
+          )}
           {run.status === 'success' && (
             <span className="inline-flex items-center gap-1 font-medium text-ok">
               <Icon icon="lucide:circle-check" className="size-3.5" />

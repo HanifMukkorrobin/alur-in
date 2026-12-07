@@ -12,6 +12,8 @@ export type NodeType =
   | 'code'
   | 'llm'
   | 'agent'
+  | 'executeWorkflow'
+  | 'knowledge'
   | 'approval'
   | 'result';
 export type WfNode = { id: string; type: NodeType; params: Record<string, unknown>; position?: { x: number; y: number } };
@@ -19,15 +21,30 @@ export type Connection = { from: string; output: string; to: string };
 export type Workflow = { name: string; nodes: WfNode[]; connections: Connection[] };
 export type ValidationError = { message: string; node?: string; connection?: number };
 export type CredentialInfo = { name: string; scope: 'workflow' | 'shared' };
-export type ToolCall = { item: number; name: string; args: unknown; status: number; response: unknown };
+export type ToolCall = { item: number; name: string; args: unknown; status: number; response: unknown; childExecutionId?: string };
+export type ChildExecutionSummary = {
+  executionId: string;
+  workflowId: string;
+  itemIndex?: number;
+  status: 'running' | 'waiting' | 'success' | 'failed';
+};
 export type NodeRun = {
-  status: 'success' | 'failed' | 'skipped' | 'waiting';
+  status: 'running' | 'success' | 'failed' | 'skipped' | 'waiting';
   input: Item[];
   output?: Record<string, Item[]>;
   error?: string;
-  /** Agent: `toolCalls`. Approval: `messages` (per Item), `decision`. LLM/Agent: `usage`. */
-  meta?: { toolCalls?: ToolCall[]; messages?: string[]; decision?: Decision; usage?: { inputTokens: number; outputTokens: number } };
-  /** Hanya untuk node yang dijalankan (`success`/`failed`). */
+  /** Agent: `toolCalls`. Approval: `messages` (per Item), `decision`. LLM/Agent: `usage`. Sub-Workflow: `childExecutions`, `waitingChildExecutionId`. */
+  meta?: {
+    toolCalls?: ToolCall[];
+    messages?: string[];
+    decision?: Decision;
+    usage?: { inputTokens: number; outputTokens: number };
+    childExecutions?: ChildExecutionSummary[];
+    waitingChildExecutionId?: string;
+    mode?: 'batch' | 'perItem';
+    nextItemIndex?: number;
+  };
+  /** Hanya untuk node yang dijalankan (`running`/`success`/`failed`). */
   startedAt?: string;
   durationMs?: number;
 };
@@ -44,13 +61,43 @@ export type Execution = {
   nodes: Record<string, NodeRun>;
   output: Item[];
   error?: string;
+  parentExecutionId?: string;
+  parentNodeId?: string;
+  parentItemIndex?: number;
+  callStack?: string[];
 };
 export type ExecutionSummary = Pick<Execution, 'id' | 'workflowId' | 'status' | 'startedAt' | 'finishedAt'>;
+
+export type KnowledgeEmbeddingConfig = {
+  provider: 'openai' | 'ollama' | 'custom-url';
+  model: string;
+  baseUrl?: string;
+  credential?: string;
+};
+export type KnowledgeCollectionSummary = {
+  id: string;
+  name: string;
+  description?: string;
+  docCount: number;
+  chunkCount: number;
+  hasEmbedding: boolean;
+  embedding?: KnowledgeEmbeddingConfig;
+};
+export type KnowledgeDocSummary = { docId: string; chunkCount: number; updatedAt: string };
+export type KnowledgeDocDetail = {
+  collectionId: string;
+  docId: string;
+  content: string;
+  chunkCount: number;
+  updatedAt: string;
+};
+export type KnowledgeChunk = { docId: string; heading: string; content: string; score: number };
+export type KnowledgeSearchResult = { context: string; chunks: KnowledgeChunk[] };
 
 export type Field = {
   key: string;
   label: string;
-  kind: 'text' | 'textarea' | 'code' | 'select' | 'json' | 'number' | 'credential';
+  kind: 'text' | 'textarea' | 'code' | 'select' | 'json' | 'number' | 'credential' | 'workflow' | 'collection';
   options?: string[];
   min?: number;
   max?: number;
@@ -61,7 +108,7 @@ export type Field = {
   hint?: string;
 };
 
-export type NodeTone = 'trigger' | 'http' | 'if' | 'merge' | 'code' | 'llm' | 'agent' | 'approval' | 'result';
+export type NodeTone = 'trigger' | 'http' | 'if' | 'merge' | 'code' | 'llm' | 'agent' | 'subworkflow' | 'knowledge' | 'approval' | 'result';
 
 /** Kelompok palette; hanya urusan UI, tidak masuk format workflow. */
 export const CATEGORIES = ['Input', 'Langkah', 'Kontrol'] as const;
@@ -114,6 +161,16 @@ export const TONE_CLASSES: Record<NodeTone, { header: string; badge: string; dot
     header: 'bg-[#FCE7F3] text-[#9D174D] border-[#FBCFE8]',
     badge: 'bg-[#FCE7F3] text-[#9D174D] border-[#DB2777]/35',
     dot: 'bg-[#DB2777]',
+  },
+  subworkflow: {
+    header: 'bg-[#E0F7FA] text-[#155E75] border-[#A5F3FC]',
+    badge: 'bg-[#E0F7FA] text-[#155E75] border-[#0891B2]/35',
+    dot: 'bg-[#0891B2]',
+  },
+  knowledge: {
+    header: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
+    badge: 'bg-[#ECFDF5] text-[#065F46] border-[#059669]/35',
+    dot: 'bg-[#059669]',
   },
   approval: {
     header: 'bg-[#CCFBF1] text-[#115E59] border-[#99F6E4]',
@@ -275,11 +332,43 @@ export const CATALOG: Record<NodeType, Spec> = {
       { key: 'maxSteps', label: 'Maks langkah', kind: 'number', min: 1, max: 50, hint: 'Angka 1–50, default 10' },
       {
         key: 'tools',
-        label: 'Tool HTTP (JSON)',
+        label: 'Tool Agent (JSON)',
         kind: 'json',
         strictJson: true,
-        hint: '[{ "name", "description", "inputSchema", "method", "url", "credential"?, "credentialHeader"? }]',
+        hint: 'kind "http" (default): { name, description, inputSchema, method, url, credential? } · kind "workflow": { kind: "workflow", name, description, inputSchema?, workflowId } · kind "knowledge": { kind: "knowledge", name, description, collection, topK? }',
       },
+    ],
+  },
+  executeWorkflow: {
+    label: 'Sub-Workflow',
+    shortLabel: 'Sub-WF',
+    category: 'Langkah',
+    icon: 'lucide:workflow',
+    tone: 'subworkflow',
+    outputs: ['main'],
+    defaults: { workflowId: '', mode: 'batch' },
+    fields: [
+      { key: 'workflowId', label: 'Workflow target', kind: 'workflow', hint: 'Workflow yang dipanggil (tidak boleh membentuk siklus)' },
+      { key: 'mode', label: 'Mode eksekusi', kind: 'select', options: ['batch', 'perItem'], hint: 'batch = 1 Execution untuk semua Item; perItem = 1 Execution per Item' },
+      { key: 'field', label: 'Simpan hasil ke field (khusus perItem)', kind: 'text', optional: true, hint: 'Kosong = gabung Item keluar; diisi = sisipkan ke Item asli' },
+    ],
+  },
+  knowledge: {
+    label: 'Knowledge',
+    shortLabel: 'Knowledge',
+    category: 'Langkah',
+    icon: 'lucide:book-open',
+    tone: 'knowledge',
+    outputs: ['main'],
+    defaults: { operation: 'search', collection: '', query: '', topK: 5, field: 'knowledge' },
+    fields: [
+      { key: 'operation', label: 'Operasi', kind: 'select', options: ['search', 'upsert', 'delete'] },
+      { key: 'collection', label: 'Koleksi Knowledge', kind: 'collection', hint: `ID koleksi (atau ${EXPR_HINT})` },
+      { key: 'query', label: 'Query pencarian', kind: 'textarea', optional: true, hint: EXPR_HINT },
+      { key: 'topK', label: 'Jumlah chunk (topK)', kind: 'number', min: 1, max: 20, optional: true, hint: 'Angka 1–20, default 5' },
+      { key: 'docId', label: 'ID Dokumen', kind: 'text', optional: true, hint: `ID dokumen Markdown (atau ${EXPR_HINT})` },
+      { key: 'content', label: 'Konten Markdown', kind: 'textarea', optional: true, hint: EXPR_HINT },
+      { key: 'field', label: 'Simpan hasil ke field', kind: 'text', hint: 'Default "knowledge" ({ context, chunks } saat search)' },
     ],
   },
   approval: {
@@ -363,6 +452,16 @@ export function summarizeParams(
     case 'agent': {
       const tools = Array.isArray(params.tools) ? (params.tools as { name?: string }[]) : [];
       return { text: tools.length ? `tool: ${tools.map((t) => t.name).join(', ')}` : 'tanpa tool', mono: true };
+    }
+    case 'executeWorkflow': {
+      const wf = String(params.workflowId ?? '').trim();
+      const mode = String(params.mode ?? 'batch');
+      return wf ? { text: `${wf} · ${mode}`, mono: true } : { text: `(${mode}) target belum dipilih`, mono: false };
+    }
+    case 'knowledge': {
+      const op = String(params.operation ?? 'search');
+      const col = String(params.collection ?? '').trim();
+      return col ? { text: `${op} · ${col}`, mono: true } : { text: `${op} (koleksi belum dipilih)`, mono: false };
     }
     case 'approval':
       return { text: 'Menunggu keputusan per Item', mono: false };

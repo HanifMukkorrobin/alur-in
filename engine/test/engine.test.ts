@@ -8,11 +8,16 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { APICallError } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
+import { serve } from '@hono/node-server';
+import { WebSocket as WsClient } from 'ws';
 import { createApp } from '../src/app.ts';
+import { createEventBus, type ExecutionEvent } from '../src/events.ts';
 import { createStore } from '../src/store.ts';
 import { createScheduler } from '../src/scheduler.ts';
 import { providers, resolve } from '../src/nodes.ts';
+import { chunkMarkdown, createKnowledgeStore } from '../src/knowledge.ts';
 import { notify, type Execution } from '../src/engine.ts';
+import { attachWebSocket } from '../src/ws.ts';
 
 // Fixture workflow JSON + hasil yang diharapkan di sini sengaja hanya lewat HTTP API,
 // supaya tetap berlaku jika engine ditulis ulang (ADR 0001).
@@ -80,15 +85,16 @@ before(async () => {
           throw new APICallError({ message: 'provider sementara gagal', url: 'mock', requestBodyValues: {}, isRetryable: true, responseHeaders: { 'retry-after-ms': '0' } });
         }
         if (kind === 'gagal-kedua' && calls++ === 1) throw new Error('provider gagal di Item kedua');
-        if (kind === 'agent' || kind === 'agent-loop') {
+        if (kind === 'agent' || kind === 'agent-loop' || kind === 'agent-q') {
           const toolMsg = prompt.findLast((m) => m.role === 'tool');
           const part = toolMsg && Array.isArray(toolMsg.content) ? toolMsg.content[0] : undefined;
-          if (kind === 'agent' && part?.type === 'tool-result') {
+          if ((kind === 'agent' || kind === 'agent-q') && part?.type === 'tool-result') {
             const out = part.output as { value?: unknown };
             return { content: [{ type: 'text', text: `jawaban(${JSON.stringify(out.value)})` }], finishReason: { unified: 'stop', raw: 'stop' }, usage, warnings: [] };
           }
+          const args = kind === 'agent-q' ? { query: 'Bandung' } : { kota: 'Bandung' };
           return {
-            content: [{ type: 'tool-call', toolCallId: `c${prompt.length}`, toolName, input: JSON.stringify({ kota: 'Bandung' }) }],
+            content: [{ type: 'tool-call', toolCallId: `c${prompt.length}`, toolName, input: JSON.stringify(args) }],
             finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
             usage,
             warnings: [],
@@ -1190,5 +1196,1158 @@ test('perbaikan bug Expression, If Node, Approval tanpa Result, JSON rusak, & va
     ).status,
     400,
   );
+});
+
+// ---------- Fase 7A: Sub-Workflow (`executeWorkflow`) & Agent Tool `workflow` ----------
+
+test('executeWorkflow: mode batch dan perItem (dengan dan tanpa field) serta validasi field', async () => {
+  // Validasi: mode batch dengan params.field ditolak.
+  assert.equal(
+    (
+      await put(
+        'subwf-invalid-field',
+        single({ id: 'x', type: 'executeWorkflow', params: { workflowId: 'subwf-anak', mode: 'batch', field: 'hasil' } }),
+      )
+    ).status,
+    400,
+  );
+
+  // Sub-workflow anak: gandakan atau saring lewat Code Node.
+  assert.equal(
+    (
+      await put('subwf-anak-batch', {
+        name: 'Anak Batch',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          { id: 'c', type: 'code', params: { code: 'return items.map((i, idx) => ({ idx, nama: i.nama, ok: true }))' } },
+          { id: 'r', type: 'result', params: {} },
+        ],
+        connections: [{ from: 'm', to: 'c' }, { from: 'c', to: 'r' }],
+      })
+    ).status,
+    200,
+  );
+
+  assert.equal(
+    (
+      await put('subwf-induk-batch', {
+        name: 'Induk Batch',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          { id: 'sub', type: 'executeWorkflow', params: { workflowId: 'subwf-anak-batch', mode: 'batch' } },
+          { id: 'r', type: 'result', params: {} },
+        ],
+        connections: [{ from: 'm', to: 'sub' }, { from: 'sub', to: 'r' }],
+      })
+    ).status,
+    200,
+  );
+
+  const batchExec = await run('subwf-induk-batch', [{ nama: 'Andi' }, { nama: 'Budi' }]);
+  assert.equal(batchExec.status, 'success', batchExec.error);
+  assert.deepEqual(batchExec.output, [
+    { idx: 0, nama: 'Andi', ok: true },
+    { idx: 1, nama: 'Budi', ok: true },
+  ]);
+  const childMetas = batchExec.nodes.sub.meta?.childExecutions as { executionId: string; workflowId: string; status: string }[];
+  assert.equal(childMetas.length, 1);
+  assert.equal(childMetas[0].workflowId, 'subwf-anak-batch');
+  assert.equal(childMetas[0].status, 'success');
+
+  // Anak untuk perItem: menghasilkan 0, 1, atau 2 item tergantung `n`.
+  assert.equal(
+    (
+      await put('subwf-anak-item', {
+        name: 'Anak Item',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          {
+            id: 'c',
+            type: 'code',
+            params: {
+              code: 'const n = items[0].n; if (n === 0) return []; if (n === 1) return [{ x: 10 }]; return [{ x: 1 }, { x: 2 }];',
+            },
+          },
+          { id: 'r', type: 'result', params: {} },
+        ],
+        connections: [{ from: 'm', to: 'c' }, { from: 'c', to: 'r' }],
+      })
+    ).status,
+    200,
+  );
+
+  assert.equal(
+    (
+      await put(
+        'subwf-induk-peritem-field',
+        single({ id: 'x', type: 'executeWorkflow', params: { workflowId: 'subwf-anak-item', mode: 'perItem', field: 'sub' } }),
+      )
+    ).status,
+    200,
+  );
+  const perItemField = await run('subwf-induk-peritem-field', [{ n: 0 }, { n: 1 }, { n: 2 }]);
+  assert.equal(perItemField.status, 'success', perItemField.error);
+  assert.deepEqual(perItemField.output, [
+    { n: 0, sub: null },
+    { n: 1, sub: { x: 10 } },
+    { n: 2, sub: [{ x: 1 }, { x: 2 }] },
+  ]);
+
+  assert.equal(
+    (
+      await put(
+        'subwf-induk-peritem-flat',
+        single({ id: 'x', type: 'executeWorkflow', params: { workflowId: 'subwf-anak-item', mode: 'perItem' } }),
+      )
+    ).status,
+    200,
+  );
+  const perItemFlat = await run('subwf-induk-peritem-flat', [{ n: 0 }, { n: 1 }, { n: 2 }]);
+  assert.equal(perItemFlat.status, 'success', perItemFlat.error);
+  assert.deepEqual(perItemFlat.output, [{ x: 10 }, { x: 1 }, { x: 2 }]);
+});
+
+test('executeWorkflow: isolasi Credential, deteksi siklus, & batas SUBWORKFLOW_MAX_DEPTH', async () => {
+  const parentEnv = path.join(workflowsDir, 'subcred-induk.env');
+  const childEnv = path.join(workflowsDir, 'subcred-anak.env');
+  fs.writeFileSync(parentEnv, 'RAHASIA_INDUK=p-secret\n');
+  fs.writeFileSync(childEnv, 'RAHASIA_ANAK=c-secret\n');
+  try {
+    assert.equal(
+      (
+        await put(
+          'subcred-anak',
+          single({ id: 'x', type: 'httpRequest', params: { url: `${baseUrl}/auth`, credential: 'RAHASIA_ANAK', credentialHeader: 'x-api-key' } }),
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await put('subcred-induk', single({ id: 'x', type: 'executeWorkflow', params: { workflowId: 'subcred-anak' } }))).status,
+      200,
+    );
+    const ok = await run('subcred-induk');
+    assert.equal(ok.status, 'success', ok.error);
+    assert.equal((ok.output[0].body as Record<string, unknown>).apiKey, 'c-secret');
+
+    // Anak mencoba baca credential milik induk → gagal karena isolasi per Workflow.
+    assert.equal(
+      (
+        await put(
+          'subcred-anak',
+          single({ id: 'x', type: 'httpRequest', params: { url: `${baseUrl}/auth`, credential: 'RAHASIA_INDUK', credentialHeader: 'x-api-key' } }),
+        )
+      ).status,
+      200,
+    );
+    const bocor = await run('subcred-induk');
+    assert.equal(bocor.status, 'failed');
+    assert.match(bocor.error!, /RAHASIA_INDUK.*tidak ditemukan/);
+
+    // Siklus A -> B -> A ditolak saat runtime.
+    assert.equal((await put('siklus-a', single({ id: 'x', type: 'executeWorkflow', params: { workflowId: 'siklus-b' } }))).status, 200);
+    assert.equal((await put('siklus-b', single({ id: 'x', type: 'executeWorkflow', params: { workflowId: 'siklus-a' } }))).status, 200);
+    const siklus = await run('siklus-a');
+    assert.equal(siklus.status, 'failed');
+    assert.match(siklus.error!, /siklus sub-workflow terdeteksi: siklus-a -> siklus-b -> siklus-a/);
+
+    // Batas SUBWORKFLOW_MAX_DEPTH = 2 (induk=1, anak=2 tidak bisa panggil cucu=3).
+    const oldDepth = process.env.SUBWORKFLOW_MAX_DEPTH;
+    process.env.SUBWORKFLOW_MAX_DEPTH = '2';
+    try {
+      assert.equal((await put('depth-3', single({ id: 'x', type: 'code', params: { code: 'return items' } }))).status, 200);
+      assert.equal((await put('depth-2', single({ id: 'x', type: 'executeWorkflow', params: { workflowId: 'depth-3' } }))).status, 200);
+      assert.equal((await put('depth-1', single({ id: 'x', type: 'executeWorkflow', params: { workflowId: 'depth-2' } }))).status, 200);
+      const depthRes = await run('depth-1');
+      assert.equal(depthRes.status, 'failed');
+      assert.match(depthRes.error!, /kedalaman sub-workflow melebihi batas 2/);
+    } finally {
+      if (oldDepth === undefined) delete process.env.SUBWORKFLOW_MAX_DEPTH;
+      else process.env.SUBWORKFLOW_MAX_DEPTH = oldDepth;
+    }
+  } finally {
+    fs.rmSync(parentEnv, { force: true });
+    fs.rmSync(childEnv, { force: true });
+  }
+});
+
+test('executeWorkflow: nested approval pause/resume tahan restart, webhook 202, perItem, & propagasi failed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alur-in-nested-'));
+  const dbPath = path.join(dir, 'executions.db');
+  const s1 = createStore({ workflowsDir: dir, dbPath });
+  const a1 = createApp(s1);
+
+  const putLocal = (targetApp: ReturnType<typeof createApp>, id: string, wf: unknown) =>
+    targetApp.request(`/workflows/${id}`, { method: 'PUT', body: JSON.stringify(wf), headers: { 'content-type': 'application/json' } });
+
+  // Anak punya Approval Node + Code Node setelahnya.
+  assert.equal(
+    (
+      await putLocal(a1, 'anak-approve', {
+        name: 'Anak Approve',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          { id: 'cek', type: 'approval', params: { message: 'Setujui {{ json.nama }}?' } },
+          { id: 'ok', type: 'code', params: { code: 'return items.map(i => ({ ...i, disetujui: true }))' } },
+          { id: 'r', type: 'result', params: {} },
+        ],
+        connections: [
+          { from: 'm', to: 'cek' },
+          { from: 'cek', output: 'approved', to: 'ok' },
+          { from: 'ok', to: 'r' },
+        ],
+      })
+    ).status,
+    200,
+  );
+
+  // Induk memanggil Anak lalu meneruskan ke Code Node + Result.
+  assert.equal(
+    (
+      await putLocal(a1, 'induk-webhook', {
+        name: 'Induk Webhook',
+        nodes: [
+          { id: 'w', type: 'webhookTrigger', params: {} },
+          { id: 'sub', type: 'executeWorkflow', params: { workflowId: 'anak-approve', mode: 'batch' } },
+          { id: 'akhir', type: 'code', params: { code: 'return items.map(i => ({ ...i, indukSelesai: true }))' } },
+          { id: 'r', type: 'result', params: {} },
+        ],
+        connections: [
+          { from: 'w', to: 'sub' },
+          { from: 'sub', to: 'akhir' },
+          { from: 'akhir', to: 'r' },
+        ],
+      })
+    ).status,
+    200,
+  );
+
+  // 1. Webhook ke Induk langsung membalas 202 karena Anak berhenti di Approval.
+  const whRes = await a1.request('/webhook/induk-webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nama: 'Budi' }),
+  });
+  assert.equal(whRes.status, 202);
+  const whJson = (await whRes.json()) as { executionId: string; status: string };
+  assert.equal(whJson.status, 'waiting');
+
+  const parentWaiting = (await (await a1.request(`/executions/${whJson.executionId}`)).json()) as Execution;
+  assert.equal(parentWaiting.status, 'waiting');
+  assert.equal(parentWaiting.nodes.sub.status, 'waiting');
+  const childId = parentWaiting.nodes.sub.meta?.waitingChildExecutionId as string;
+  assert.ok(childId);
+
+  // Approve langsung pada Induk ditolak 409 dengan pesan menyebut childId.
+  const approveParentRes = await a1.request(`/executions/${parentWaiting.id}/approve`, {
+    method: 'POST',
+    body: JSON.stringify({ approved: [0], rejected: [] }),
+  });
+  assert.equal(approveParentRes.status, 409);
+  assert.match(((await approveParentRes.json()) as { error: string }).error, new RegExp(childId));
+
+  // Simulasikan engine restart: buat Store & App baru di atas DB yang sama.
+  s1.close();
+  const s2 = createStore({ workflowsDir: dir, dbPath });
+  const a2 = createApp(s2);
+
+  // Approve pada Anak otomatis melanjutkan Induk sampai selesai!
+  const approveChildRes = await a2.request(`/executions/${childId}/approve`, {
+    method: 'POST',
+    body: JSON.stringify({ approved: [0], rejected: [] }),
+  });
+  assert.equal(approveChildRes.status, 200);
+  const childDone = (await approveChildRes.json()) as Execution;
+  assert.equal(childDone.status, 'success');
+
+  const parentDone = (await (await a2.request(`/executions/${parentWaiting.id}`)).json()) as Execution;
+  assert.equal(parentDone.status, 'success', parentDone.error);
+  assert.equal(parentDone.nodes.sub.status, 'success');
+  assert.equal(parentDone.nodes.akhir.status, 'success');
+  assert.equal((parentDone.output[0] as { body: { nama: string }; disetujui: boolean; indukSelesai: boolean }).disetujui, true);
+  assert.equal((parentDone.output[0] as { indukSelesai: boolean }).indukSelesai, true);
+
+  // 2. Mode perItem kena Approval di Item 0, lalu Item 1 juga kena Approval setelah Item 0 diputuskan.
+  assert.equal(
+    (
+      await putLocal(a2, 'induk-peritem', {
+        name: 'Induk PerItem',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          { id: 'sub', type: 'executeWorkflow', params: { workflowId: 'anak-approve', mode: 'perItem', field: 'hasil' } },
+          { id: 'r', type: 'result', params: {} },
+        ],
+        connections: [{ from: 'm', to: 'sub' }, { from: 'sub', to: 'r' }],
+      })
+    ).status,
+    200,
+  );
+  const runPerItem = await a2.request('/workflows/induk-peritem/run', {
+    method: 'POST',
+    body: JSON.stringify([{ nama: 'Item0' }, { nama: 'Item1' }]),
+  });
+  const pItem0 = (await runPerItem.json()) as Execution;
+  assert.equal(pItem0.status, 'waiting');
+  const child0 = pItem0.nodes.sub.meta?.waitingChildExecutionId as string;
+
+  await a2.request(`/executions/${child0}/approve`, { method: 'POST', body: JSON.stringify({ approved: [0], rejected: [] }) });
+  const pItem1 = (await (await a2.request(`/executions/${pItem0.id}`)).json()) as Execution;
+  assert.equal(pItem1.status, 'waiting');
+  const child1 = pItem1.nodes.sub.meta?.waitingChildExecutionId as string;
+  assert.notEqual(child1, child0);
+
+  await a2.request(`/executions/${child1}/approve`, { method: 'POST', body: JSON.stringify({ approved: [0], rejected: [] }) });
+  const pDone = (await (await a2.request(`/executions/${pItem0.id}`)).json()) as Execution;
+  assert.equal(pDone.status, 'success');
+  assert.equal(pDone.output.length, 2);
+  assert.equal((pDone.output[0].hasil as { nama: string }).nama, 'Item0');
+  assert.equal((pDone.output[1].hasil as { nama: string }).nama, 'Item1');
+
+  // 3. Jika Child gagal setelah di-approve, Parent ikut menjadi failed.
+  assert.equal(
+    (
+      await putLocal(a2, 'anak-gagal-setelah-approve', {
+        name: 'Anak Gagal Setelah Approve',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          { id: 'cek', type: 'approval', params: {} },
+          { id: 'bom', type: 'code', params: { code: 'throw new Error("meledak setelah approve")' } },
+        ],
+        connections: [{ from: 'm', to: 'cek' }, { from: 'cek', output: 'approved', to: 'bom' }],
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await putLocal(a2, 'induk-gagal', {
+        name: 'Induk Gagal',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          { id: 'sub', type: 'executeWorkflow', params: { workflowId: 'anak-gagal-setelah-approve' } },
+        ],
+        connections: [{ from: 'm', to: 'sub' }],
+      })
+    ).status,
+    200,
+  );
+  const wFail = (await (await a2.request('/workflows/induk-gagal/run', { method: 'POST', body: '{}' })).json()) as Execution;
+  assert.equal(wFail.status, 'waiting');
+  const failChildId = wFail.nodes.sub.meta?.waitingChildExecutionId as string;
+  await a2.request(`/executions/${failChildId}/approve`, { method: 'POST', body: JSON.stringify({ approved: [0], rejected: [] }) });
+  const pFail = (await (await a2.request(`/executions/${wFail.id}`)).json()) as Execution;
+  assert.equal(pFail.status, 'failed');
+  assert.match(pFail.error!, /meledak setelah approve/);
+  s2.close();
+});
+
+test('agent node: tool kind "workflow" memanggil sub-workflow, mencatat childExecutionId, & tangani error/waiting', async () => {
+  assert.equal(
+    (
+      await put('tool-wf-sukses', {
+        name: 'Tool Sukses',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          { id: 'c', type: 'code', params: { code: 'return items.map(i => ({ kota: i.kota, suhu: 27 }))' } },
+          { id: 'r', type: 'result', params: {} },
+        ],
+        connections: [{ from: 'm', to: 'c' }, { from: 'c', to: 'r' }],
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await put('agent-wf-ok', {
+        name: 'Agent Tool WF',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          {
+            id: 'a',
+            type: 'agent',
+            params: {
+              provider: 'mock',
+              model: 'agent:cek_cuaca',
+              prompt: 'cek cuaca',
+              tools: [
+                {
+                  kind: 'workflow',
+                  name: 'cek_cuaca',
+                  description: 'Cek cuaca lewat sub-workflow',
+                  inputSchema: { type: 'object', properties: { kota: { type: 'string' } } },
+                  workflowId: 'tool-wf-sukses',
+                },
+              ],
+            },
+          },
+        ],
+        connections: [{ from: 'm', to: 'a' }],
+      })
+    ).status,
+    200,
+  );
+  const ok = await run('agent-wf-ok');
+  assert.equal(ok.status, 'success', ok.error);
+  const calls = ok.nodes.a.meta?.toolCalls as { name: string; status: number; childExecutionId?: string; response: unknown }[];
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].status, 200);
+  assert.ok(calls[0].childExecutionId);
+  assert.deepEqual(calls[0].response, { kota: 'Bandung', suhu: 27 });
+  assert.match(String(ok.output[0].llm), /"suhu":27/);
+
+  // Tool workflow yang berhenti di Approval mengembalikan error + childExecutionId ke model tanpa memblokir loop.
+  assert.equal(
+    (
+      await put('tool-wf-waiting', {
+        name: 'Tool Waiting',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          { id: 'app', type: 'approval', params: {} },
+        ],
+        connections: [{ from: 'm', to: 'app' }],
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await put('agent-wf-wait', {
+        name: 'Agent Tool WF Wait',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          {
+            id: 'a',
+            type: 'agent',
+            params: {
+              provider: 'mock',
+              model: 'agent:butuh_approval',
+              prompt: 'uji',
+              tools: [
+                {
+                  kind: 'workflow',
+                  name: 'butuh_approval',
+                  description: 'Sub-workflow yang menunggu approval',
+                  workflowId: 'tool-wf-waiting',
+                },
+              ],
+            },
+          },
+        ],
+        connections: [{ from: 'm', to: 'a' }],
+      })
+    ).status,
+    200,
+  );
+  const waitRes = await run('agent-wf-wait');
+  assert.equal(waitRes.status, 'success', waitRes.error);
+  const waitCalls = waitRes.nodes.a.meta?.toolCalls as { status: number; childExecutionId?: string; response: { error?: string; childExecutionId?: string } }[];
+  assert.equal(waitCalls[0].status, 409);
+  assert.ok(waitCalls[0].childExecutionId);
+  assert.match(waitCalls[0].response.error!, /menunggu persetujuan/);
+
+  // Tool workflow yang memanggil dirinya sendiri → error siklus dikembalikan ke model.
+  assert.equal(
+    (
+      await put('agent-wf-siklus', {
+        name: 'Agent Tool Siklus',
+        nodes: [
+          { id: 'm', type: 'manualTrigger', params: {} },
+          {
+            id: 'a',
+            type: 'agent',
+            params: {
+              provider: 'mock',
+              model: 'agent:diri_sendiri',
+              prompt: 'uji',
+              tools: [
+                {
+                  kind: 'workflow',
+                  name: 'diri_sendiri',
+                  description: 'Panggil diri sendiri',
+                  workflowId: 'agent-wf-siklus',
+                },
+              ],
+            },
+          },
+        ],
+        connections: [{ from: 'm', to: 'a' }],
+      })
+    ).status,
+    200,
+  );
+  const siklusRes = await run('agent-wf-siklus');
+  assert.equal(siklusRes.status, 'success', siklusRes.error);
+  const siklusCalls = siklusRes.nodes.a.meta?.toolCalls as { status: number; response: { error?: string } }[];
+  assert.equal(siklusCalls[0].status, 0);
+  assert.match(siklusCalls[0].response.error!, /siklus sub-workflow terdeteksi/);
+});
+
+// ---------- Fase 7B: Knowledge Markdown, Hybrid Search & Agent Tool `knowledge` ----------
+
+test('knowledge: CRUD /knowledge/*, validasi _meta, batas 413, dan proteksi API admin', async () => {
+  assert.equal(
+    (
+      await app.request('/knowledge/sop-hr', {
+        method: 'PUT',
+        body: JSON.stringify({ name: 'SOP HR', description: 'Kebijakan SDM' }),
+      })
+    ).status,
+    200,
+  );
+  // docId "_meta" ditolak 400.
+  assert.equal(
+    (await app.request('/knowledge/sop-hr/docs/_meta', { method: 'PUT', body: JSON.stringify({ content: '# rahasia' }) })).status,
+    400,
+  );
+
+  // Simpan, baca, daftar, hapus dokumen.
+  const putDocRes = await app.request('/knowledge/sop-hr/docs/cuti', {
+    method: 'PUT',
+    body: JSON.stringify({ content: '# Cuti Tahunan\n\nKaryawan tetap mendapat 12 hari cuti per tahun.' }),
+  });
+  assert.equal(putDocRes.status, 200);
+  assert.equal(((await putDocRes.json()) as { chunkCount: number }).chunkCount, 1);
+
+  const listCols = (await (await app.request('/knowledge')).json()) as { id: string; docCount: number; chunkCount: number; hasEmbedding: boolean }[];
+  const sopCol = listCols.find((c) => c.id === 'sop-hr');
+  assert.ok(sopCol);
+  assert.equal(sopCol.docCount, 1);
+  assert.equal(sopCol.chunkCount, 1);
+  assert.equal(sopCol.hasEmbedding, false);
+
+  const docDetail = (await (await app.request('/knowledge/sop-hr/docs/cuti')).json()) as { content: string };
+  assert.match(docDetail.content, /12 hari cuti/);
+
+  // Proteksi admin Origin & ENGINE_API_KEY juga melindungi /knowledge/*.
+  assert.equal((await app.request('/knowledge', { headers: { origin: 'https://evil.example' } })).status, 403);
+  process.env.ENGINE_API_KEY = 'kunci-knowledge';
+  try {
+    assert.equal((await app.request('/knowledge')).status, 401);
+    assert.equal((await app.request('/knowledge', { headers: { 'x-engine-key': 'kunci-knowledge' } })).status, 200);
+  } finally {
+    delete process.env.ENGINE_API_KEY;
+  }
+
+  // Batas MAX_BODY_BYTES membalas 413.
+  process.env.MAX_BODY_BYTES = '48';
+  try {
+    assert.equal(
+      (await app.request('/knowledge/sop-hr/docs/besar', { method: 'PUT', body: JSON.stringify({ content: 'x'.repeat(200) }) })).status,
+      413,
+    );
+  } finally {
+    delete process.env.MAX_BODY_BYTES;
+  }
+
+  assert.equal((await app.request('/knowledge/sop-hr/docs/cuti', { method: 'DELETE' })).status, 204);
+  assert.equal((await app.request('/knowledge/sop-hr/docs/cuti')).status, 404);
+  assert.equal((await app.request('/knowledge/sop-hr/docs/cuti', { method: 'DELETE' })).status, 404);
+  assert.equal((await app.request('/knowledge/sop-hr', { method: 'DELETE' })).status, 204);
+  assert.equal((await app.request('/knowledge/sop-hr', { method: 'DELETE' })).status, 404);
+});
+
+test('knowledge: chunking deterministik (heading, blok kode fenced, overlap) & syncAll dari disk', async () => {
+  const md = [
+    'Teks pengantar sebelum heading.',
+    '',
+    '# Bab Satu',
+    '',
+    'Isi bab satu.',
+    '',
+    '## Sub Bagian',
+    '',
+    '```bash',
+    '# komentar bash bukan heading',
+    'echo "ok"',
+    '```',
+    '',
+    'Paragraf penjelasan sub bagian.',
+  ].join('\n');
+
+  const chunks = chunkMarkdown(md, 1500, 150);
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].heading, '(Pendahuluan)');
+  assert.equal(chunks[1].heading, 'Bab Satu');
+  assert.equal(chunks[2].heading, 'Bab Satu > Sub Bagian');
+  assert.match(chunks[2].content, /# komentar bash bukan heading/);
+
+  // Section panjang dipecah dengan overlap.
+  const longDoc = `# Panjang\n\n${'Kata-satu '.repeat(25)}\n\n${'Kata-dua '.repeat(25)}`;
+  const longChunks = chunkMarkdown(longDoc, 180, 30);
+  assert.ok(longChunks.length >= 3);
+  assert.ok(longChunks.every((c) => c.content.length <= 180));
+
+  // Sinkronisasi file .md langsung di disk (tanpa API).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alur-in-k-sync-'));
+  const colDir = path.join(dir, 'panduan');
+  fs.mkdirSync(colDir, { recursive: true });
+  fs.writeFileSync(path.join(colDir, '_meta.json'), JSON.stringify({ name: 'Panduan' }));
+  fs.writeFileSync(path.join(colDir, 'awal.md'), '# Mulai\n\nLangkah instalasi awal.');
+  const ks = createKnowledgeStore({ knowledgeDir: dir, dbPath: ':memory:', getSharedCredential: () => '' });
+  await ks.syncAll();
+  assert.equal(ks.listDocs('panduan').length, 1);
+
+  // Edit file langsung di disk + syncAll ulang.
+  fs.writeFileSync(path.join(colDir, 'awal.md'), '# Mulai\n\nLangkah instalasi diperbarui.');
+  await ks.syncAll();
+  const res = await ks.search('panduan', 'diperbarui', 5);
+  assert.equal(res.chunks.length, 1);
+  assert.match(res.chunks[0].content, /diperbarui/);
+  ks.close();
+});
+
+test('knowledge: pencarian FTS5 murni (termasuk karakter khusus) & Hybrid Search dengan mock embedding + re-index', async () => {
+  // Mock endpoint /embeddings lokal: vektor berdasarkan kata kunci agar bisa diuji deterministik.
+  let embedCalls = 0;
+  const embSrv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      embedCalls++;
+      const parsed = JSON.parse(body) as { input: string[] };
+      const data = parsed.input.map((txt, index) => {
+        const lower = txt.toLowerCase();
+        // Dimensi 0: topik "sakit/medis/demam", Dimensi 1: topik "keuangan/reimburse", Dimensi 2: baseline.
+        const v0 = /sakit|demam|medis|dokter|istirahat/.test(lower) ? 1 : 0.05;
+        const v1 = /uang|reimburse|kwitansi|biaya/.test(lower) ? 1 : 0.05;
+        return { index, embedding: [v0, v1, 0.1] };
+      });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ data }));
+    });
+  });
+  await new Promise<void>((r) => embSrv.listen(0, '127.0.0.1', r));
+  const embBase = `http://127.0.0.1:${(embSrv.address() as AddressInfo).port}/v1`;
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alur-in-hybrid-'));
+  const kDir = path.join(dir, 'knowledge');
+  const wDir = path.join(dir, 'workflows');
+  fs.mkdirSync(wDir, { recursive: true });
+  fs.writeFileSync(path.join(wDir, '.env'), 'EMB_KEY=rahasia-emb\n');
+  const st = createStore({ workflowsDir: wDir, dbPath: ':memory:' });
+  const ks = createKnowledgeStore({ knowledgeDir: kDir, dbPath: ':memory:', getSharedCredential: st.getSharedCredential });
+  const kApp = createApp(st, undefined, ks);
+
+  try {
+    // 1. FTS5 murni + karakter khusus query ("a:b (c)*").
+    assert.equal((await kApp.request('/knowledge/kb-fts', { method: 'PUT', body: JSON.stringify({ name: 'FTS Only' }) })).status, 200);
+    await kApp.request('/knowledge/kb-fts/docs/d1', {
+      method: 'PUT',
+      body: JSON.stringify({ content: '# Kode Error\n\nJika muncul kode a:b atau c, cek koneksi.' }),
+    });
+    const specialSearch = await kApp.request('/knowledge/kb-fts/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: '"a:b (c)*"', topK: 5 }),
+    });
+    assert.equal(specialSearch.status, 200);
+    const specialJson = (await specialSearch.json()) as { chunks: { docId: string }[] };
+    assert.equal(specialJson.chunks[0]?.docId, 'd1');
+
+    // 2. Hybrid Search: dokumen "medis" tidak mengandung kata "demam", hanya cocok secara semantik lewat vektor!
+    assert.equal(
+      (
+        await kApp.request('/knowledge/kb-hybrid', {
+          method: 'PUT',
+          body: JSON.stringify({
+            name: 'Hybrid KB',
+            embedding: { provider: 'custom-url', baseUrl: embBase, model: 'mock-emb-v1', credential: 'EMB_KEY' },
+          }),
+        })
+      ).status,
+      200,
+    );
+    await kApp.request('/knowledge/kb-hybrid/docs/izin-medis', {
+      method: 'PUT',
+      body: JSON.stringify({ content: '# Prosedur Istirahat\n\nKaryawan yang berhalangan medis wajib melampirkan surat dokter.' }),
+    });
+    await kApp.request('/knowledge/kb-hybrid/docs/klaim-biaya', {
+      method: 'PUT',
+      body: JSON.stringify({ content: '# Klaim Reimburse\n\nSimpan kwitansi asli untuk penggantian biaya perjalanan.' }),
+    });
+    const beforeReindexCalls = embedCalls;
+    const hybridRes = await kApp.request('/knowledge/kb-hybrid/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'saya sedang demam', topK: 2 }),
+    });
+    assert.equal(hybridRes.status, 200);
+    const hybridJson = (await hybridRes.json()) as { chunks: { docId: string; score: number }[] };
+    assert.equal(hybridJson.chunks[0]?.docId, 'izin-medis');
+    assert.ok(hybridJson.chunks[0].score > hybridJson.chunks[1].score);
+
+    // 3. Mengubah model embedding koleksi memicu re-index otomatis untuk dokumen yang sudah ada.
+    const updateEmb = await kApp.request('/knowledge/kb-hybrid', {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: 'Hybrid KB v2',
+        embedding: { provider: 'custom-url', baseUrl: embBase, model: 'mock-emb-v2', credential: 'EMB_KEY' },
+      }),
+    });
+    assert.equal(updateEmb.status, 200);
+    assert.ok(embedCalls > beforeReindexCalls + 1, 'perubahan model embedding harus memicu re-index');
+  } finally {
+    ks.close();
+    st.close();
+    embSrv.close();
+  }
+});
+
+test('Knowledge Node (upsert/search/delete via konverter eksternal) & Agent Node Tool kind "knowledge"', async () => {
+  // Server mock konverter PDF -> Markdown.
+  const convSrv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const { url } = JSON.parse(body) as { url: string };
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ markdown: `# Panduan PDF\n\nSumber: ${url}\n\n## Jam Kerja\n\nJam kerja resmi pukul 08:00 sampai 17:00 WIB.` }));
+    });
+  });
+  await new Promise<void>((r) => convSrv.listen(0, '127.0.0.1', r));
+  const convUrl = `http://127.0.0.1:${(convSrv.address() as AddressInfo).port}/pdf-to-md`;
+
+  try {
+    // Validasi statis: search tanpa query ditolak 400.
+    assert.equal(
+      (await put('k-bad', single({ id: 'x', type: 'knowledge', params: { operation: 'search', collection: 'sop' } }))).status,
+      400,
+    );
+
+    assert.equal(
+      (await app.request('/knowledge/sop-kantor', { method: 'PUT', body: JSON.stringify({ name: 'SOP Kantor' }) })).status,
+      200,
+    );
+
+    // 1. Pipeline Ingestion: Manual -> HTTP Request (konverter PDF->MD) -> Knowledge Upsert -> Result.
+    assert.equal(
+      (
+        await put('ingest-pdf', {
+          name: 'Ingest PDF',
+          nodes: [
+            { id: 'm', type: 'manualTrigger', params: {} },
+            { id: 'conv', type: 'httpRequest', params: { method: 'POST', url: convUrl, body: { url: '{{ json.pdfUrl }}' }, field: 'converted' } },
+            {
+              id: 'simpan',
+              type: 'knowledge',
+              params: {
+                operation: 'upsert',
+                collection: 'sop-kantor',
+                docId: '{{ json.docId }}',
+                content: '{{ json.converted.body.markdown }}',
+                field: 'ingest',
+              },
+            },
+            { id: 'r', type: 'result', params: {} },
+          ],
+          connections: [{ from: 'm', to: 'conv' }, { from: 'conv', to: 'simpan' }, { from: 'simpan', to: 'r' }],
+        })
+      ).status,
+      200,
+    );
+    const ingestRes = await run('ingest-pdf', { docId: 'jam-kerja', pdfUrl: 'https://intranet.local/sop.pdf' });
+    assert.equal(ingestRes.status, 'success', ingestRes.error);
+    assert.deepEqual(ingestRes.output[0].ingest, {
+      collection: 'sop-kantor',
+      docId: 'jam-kerja',
+      chunkCount: 2,
+      indexed: true,
+    });
+
+    // 2. Pipeline Static RAG: Manual -> Knowledge Search -> LLM ({{ json.knowledge.context }}).
+    assert.equal(
+      (
+        await put('tanya-sop', {
+          name: 'Tanya SOP',
+          nodes: [
+            { id: 'm', type: 'manualTrigger', params: {} },
+            { id: 'cari', type: 'knowledge', params: { operation: 'search', collection: 'sop-kantor', query: '{{ json.tanya }}', topK: 3, field: 'knowledge' } },
+            { id: 'jawab', type: 'llm', params: { provider: 'mock', model: 'text', prompt: 'Konteks:\n{{ json.knowledge.context }}\n\nTanya: {{ json.tanya }}' } },
+            { id: 'r', type: 'result', params: {} },
+          ],
+          connections: [{ from: 'm', to: 'cari' }, { from: 'cari', to: 'jawab' }, { from: 'jawab', to: 'r' }],
+        })
+      ).status,
+      200,
+    );
+    const ragRes = await run('tanya-sop', { tanya: 'pukul berapa jam kerja?' });
+    assert.equal(ragRes.status, 'success', ragRes.error);
+    assert.match(String(ragRes.output[0].llm), /08:00 sampai 17:00 WIB/);
+
+    // 3. Agent Node dengan Tool kind "knowledge".
+    await app.request('/knowledge/sop-kantor/docs/kantor-bandung', {
+      method: 'PUT',
+      body: JSON.stringify({ content: '# Cabang Bandung\n\nKantor cabang Bandung berlokasi di Jalan Asia Afrika.' }),
+    });
+    assert.equal(
+      (
+        await put('agent-knowledge', {
+          name: 'Agent Knowledge',
+          nodes: [
+            { id: 'm', type: 'manualTrigger', params: {} },
+            {
+              id: 'a',
+              type: 'agent',
+              params: {
+                provider: 'mock',
+                model: 'agent-q:cari_sop',
+                prompt: 'cari info',
+                tools: [
+                  {
+                    kind: 'knowledge',
+                    name: 'cari_sop',
+                    description: 'Cari info kantor di SOP',
+                    collection: 'sop-kantor',
+                    topK: 3,
+                  },
+                ],
+              },
+            },
+          ],
+          connections: [{ from: 'm', to: 'a' }],
+        })
+      ).status,
+      200,
+    );
+    const agentK = await run('agent-knowledge');
+    assert.equal(agentK.status, 'success', agentK.error);
+    const kCalls = agentK.nodes.a.meta?.toolCalls as { name: string; status: number; response: { context?: string; chunks?: unknown[] } }[];
+    assert.equal(kCalls.length, 1);
+    assert.equal(kCalls[0].status, 200);
+    assert.match(kCalls[0].response.context!, /Jalan Asia Afrika/);
+    assert.match(String(agentK.output[0].llm), /Jalan Asia Afrika/);
+
+    // 4. Knowledge Node mode "delete" menghapus dokumen dan mengembalikan deleted: true/false.
+    assert.equal(
+      (
+        await put(
+          'hapus-sop',
+          single({ id: 'x', type: 'knowledge', params: { operation: 'delete', collection: 'sop-kantor', docId: '{{ json.docId }}', field: 'hasil' } }),
+        )
+      ).status,
+      200,
+    );
+    const delOk = await run('hapus-sop', { docId: 'jam-kerja' });
+    assert.deepEqual(delOk.output[0].hasil, { collection: 'sop-kantor', docId: 'jam-kerja', deleted: true });
+    const delMiss = await run('hapus-sop', { docId: 'jam-kerja' });
+    assert.deepEqual(delMiss.output[0].hasil, { collection: 'sop-kantor', docId: 'jam-kerja', deleted: false });
+  } finally {
+    convSrv.close();
+  }
+});
+
+test('hapus riwayat execution: satuan (204/404/409), bersihkan massal, & recovery node running', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alur-in-del-exec-'));
+  const dbPath = path.join(dir, 'e.db');
+  // 1. Startup recovery menandai NodeRun status "running" juga menjadi "failed".
+  const old = new DatabaseSync(dbPath);
+  old.exec(
+    "CREATE TABLE executions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, started_at TEXT NOT NULL, data TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running', finished_at TEXT)",
+  );
+  const runningExec: Execution = {
+    id: 'exec-node-running',
+    workflowId: 'wf-del',
+    status: 'running',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    workflow: { name: 'wf-del', nodes: [{ id: 'm', type: 'manualTrigger', params: {} }], connections: [] },
+    nodes: {
+      m: { status: 'success', input: [{}], output: { main: [{}] } },
+      h: { status: 'running', input: [{}], startedAt: '2026-01-01T00:00:00.100Z' },
+    },
+    output: [],
+  };
+  old
+    .prepare('INSERT INTO executions (id, workflow_id, started_at, data, status, finished_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(runningExec.id, runningExec.workflowId, runningExec.startedAt, JSON.stringify(runningExec), 'running', null);
+  old.close();
+
+  const localStore = createStore({ workflowsDir: dir, dbPath });
+  const localApp = createApp(localStore);
+  try {
+    const recovered = localStore.getExecution('exec-node-running')!;
+    assert.equal(recovered.status, 'failed');
+    assert.equal(recovered.nodes.h.status, 'failed');
+    assert.match(recovered.nodes.h.error!, /engine berhenti/);
+
+    // Siapkan 2 workflow: wf-del & wf-lain.
+    const wfOk = {
+      name: 'WF Del',
+      nodes: [
+        { id: 'm', type: 'manualTrigger', params: {} },
+        { id: 'c', type: 'code', params: { code: 'return items' } },
+      ],
+      connections: [{ from: 'm', to: 'c' }],
+    };
+    const wfFail = {
+      name: 'WF Fail',
+      nodes: [
+        { id: 'm', type: 'manualTrigger', params: {} },
+        { id: 'c', type: 'code', params: { code: 'throw new Error("boom")' } },
+      ],
+      connections: [{ from: 'm', to: 'c' }],
+    };
+    const wfWait = {
+      name: 'WF Wait',
+      nodes: [
+        { id: 'm', type: 'manualTrigger', params: {} },
+        { id: 'a', type: 'approval', params: {} },
+      ],
+      connections: [{ from: 'm', to: 'a' }],
+    };
+
+    const saveWf = (id: string, wf: unknown) =>
+      localApp.request(`/workflows/${id}`, { method: 'PUT', body: JSON.stringify(wf), headers: { 'content-type': 'application/json' } });
+    const runWf = async (id: string) => {
+      const r = await localApp.request(`/workflows/${id}/run`, { method: 'POST', body: '{}' });
+      return (await r.json()) as Execution;
+    };
+
+    assert.equal((await saveWf('wf-del', wfOk)).status, 200);
+    const exSuccess1 = await runWf('wf-del');
+    const exSuccess2 = await runWf('wf-del');
+    assert.equal((await saveWf('wf-del', wfFail)).status, 200);
+    const exFailed = await runWf('wf-del');
+    assert.equal((await saveWf('wf-del', wfWait)).status, 200);
+    const exWait = await runWf('wf-del');
+    assert.equal((await saveWf('wf-lain', wfOk)).status, 200);
+    const exLain = await runWf('wf-lain');
+
+    // Sisipkan 1 record berstatus running langsung untuk menguji proteksi 409.
+    localStore.saveExecution({ ...exSuccess1, id: 'sedang-jalan', status: 'running', finishedAt: undefined });
+
+    // DELETE /executions/:id
+    assert.equal((await localApp.request('/executions/tidak-ada', { method: 'DELETE' })).status, 404);
+    assert.equal((await localApp.request('/executions/sedang-jalan', { method: 'DELETE' })).status, 409);
+    assert.equal((await localApp.request(`/executions/${exSuccess1.id}`, { method: 'DELETE' })).status, 204);
+    assert.equal((await localApp.request(`/executions/${exSuccess1.id}`)).status, 404);
+
+    // DELETE /executions?workflowId= tidak valid -> 400
+    assert.equal((await localApp.request('/executions', { method: 'DELETE' })).status, 400);
+    assert.equal((await localApp.request('/executions?workflowId=../bad', { method: 'DELETE' })).status, 400);
+
+    // Bersihkan massal hanya hapus success & failed milik wf-del (exec-node-running, exSuccess2, exFailed = 3),
+    // mempertahankan waiting, running, serta execution wf-lain.
+    const clearRes = await localApp.request('/executions?workflowId=wf-del', { method: 'DELETE' });
+    assert.equal(clearRes.status, 200);
+    assert.deepEqual(await clearRes.json(), { deleted: 3 });
+
+    const remainingIds = localStore.listExecutions('wf-del').map((e) => e.id).sort();
+    assert.deepEqual(remainingIds, [exWait.id, 'sedang-jalan'].sort());
+    assert.equal((await localApp.request(`/executions/${exLain.id}`)).status, 200);
+
+    // Hapus satuan execution berstatus waiting diizinkan (204), tanpa menghapus parent jika sub-workflow.
+    assert.equal((await localApp.request(`/executions/${exWait.id}`, { method: 'DELETE' })).status, 204);
+    assert.equal((await localApp.request(`/executions/${exWait.id}`)).status, 404);
+  } finally {
+    localStore.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('live update WebSocket /ws, mode ?async=1 pada run/approve, event hapus, & proteksi WS', async () => {
+  let releaseGate!: () => void;
+  const gatePromise = new Promise<void>((r) => {
+    releaseGate = r;
+  });
+  let gateHit!: () => void;
+  const gateHitPromise = new Promise<void>((r) => {
+    gateHit = r;
+  });
+
+  const slowSrv = http.createServer(async (req, res) => {
+    if (req.url === '/tahan') {
+      gateHit();
+      await gatePromise;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((r) => slowSrv.listen(0, '127.0.0.1', r));
+  const slowUrl = `http://127.0.0.1:${(slowSrv.address() as AddressInfo).port}`;
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alur-in-ws-'));
+  const localStore = createStore({ workflowsDir: dir, dbPath: ':memory:' });
+  const events = createEventBus();
+  const localApp = createApp(localStore, undefined, undefined, events);
+  const httpSrv = serve({ fetch: localApp.fetch, port: 0, hostname: '127.0.0.1' });
+  await new Promise<void>((r) => {
+    if (httpSrv.listening) return r();
+    httpSrv.once('listening', r);
+  });
+  const wsHandle = attachWebSocket(httpSrv, events);
+  const port = (httpSrv.address() as AddressInfo).port;
+  const httpBase = `http://127.0.0.1:${port}`;
+  const wsUrl = `ws://127.0.0.1:${port}/ws`;
+
+  const received: ExecutionEvent[] = [];
+  let ws: WsClient | undefined;
+  try {
+    // 1. Simpan workflow: manualTrigger -> httpRequest(/tahan) -> approval -> code
+    const wf = {
+      name: 'Live Test',
+      nodes: [
+        { id: 'm', type: 'manualTrigger', params: {} },
+        { id: 'h', type: 'httpRequest', params: { url: `${slowUrl}/tahan`, field: 'http' } },
+        { id: 'ap', type: 'approval', params: { message: 'Setujui?' } },
+        { id: 'c', type: 'code', params: { code: 'return items.map(i => ({ ...i, done: true }))' } },
+      ],
+      connections: [
+        { from: 'm', output: 'main', to: 'h' },
+        { from: 'h', output: 'main', to: 'ap' },
+        { from: 'ap', output: 'approved', to: 'c' },
+      ],
+    };
+    assert.equal(
+      (await fetch(`${httpBase}/workflows/wf-live`, { method: 'PUT', body: JSON.stringify(wf), headers: { 'content-type': 'application/json' } })).status,
+      200,
+    );
+
+    // 2. Hubungkan WS & subscribe wf-live
+    ws = new WsClient(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws!.once('open', () => resolve());
+      ws!.once('error', reject);
+    });
+    ws.on('message', (data) => {
+      received.push(JSON.parse(String(data)) as ExecutionEvent);
+    });
+
+    const waitEvent = (pred: (e: ExecutionEvent) => boolean, timeoutMs = 5000): Promise<ExecutionEvent> =>
+      new Promise((resolve, reject) => {
+        const found = received.find(pred);
+        if (found) return resolve(found);
+        const timer = setTimeout(() => {
+          ws!.off('message', onMsg);
+          reject(new Error(`timeout menunggu event WS (terkumpul: ${received.map((x) => x.type).join(', ')})`));
+        }, timeoutMs);
+        const onMsg = (raw: unknown) => {
+          const parsed = JSON.parse(String(raw)) as ExecutionEvent;
+          if (pred(parsed)) {
+            clearTimeout(timer);
+            ws!.off('message', onMsg);
+            resolve(parsed);
+          }
+        };
+        ws!.on('message', onMsg);
+      });
+
+    ws.send(JSON.stringify({ type: 'ping' }));
+    await waitEvent((e) => (e as { type: string }).type === 'pong');
+    ws.send(JSON.stringify({ type: 'subscribe', workflowId: 'wf-live' }));
+    await waitEvent((e) => (e as { type: string }).type === 'subscribed');
+
+    // 3. Jalankan ?async=1 -> langsung 202 running
+    const runRes = await fetch(`${httpBase}/workflows/wf-live/run?async=1`, { method: 'POST', body: '{"n":1}' });
+    assert.equal(runRes.status, 202);
+    const initialExec = (await runRes.json()) as Execution;
+    assert.equal(initialExec.status, 'running');
+
+    // Tunggu node `h` masuk status running (dan request mencapai slowSrv)
+    await Promise.all([
+      gateHitPromise,
+      waitEvent((e) => e.type === 'node.started' && e.executionId === initialExec.id && e.nodeId === 'h'),
+    ]);
+    const midExec = (await (await fetch(`${httpBase}/executions/${initialExec.id}`)).json()) as Execution;
+    assert.equal(midExec.status, 'running');
+    assert.equal(midExec.nodes.h.status, 'running');
+
+    // Lepaskan gate agar lanjut ke Approval (waiting)
+    releaseGate();
+    await waitEvent((e) => e.type === 'execution.updated' && e.executionId === initialExec.id && e.status === 'waiting');
+
+    // 4. Approve ?async=1 -> langsung 202 running lalu event execution.finished success
+    const appRes = await fetch(`${httpBase}/executions/${initialExec.id}/approve?async=1`, {
+      method: 'POST',
+      body: JSON.stringify({ approved: [0], rejected: [] }),
+    });
+    assert.equal(appRes.status, 202);
+    const finEv = await waitEvent((e) => e.type === 'execution.finished' && e.executionId === initialExec.id);
+    assert.equal(finEv.type, 'execution.finished');
+    if (finEv.type === 'execution.finished') {
+      assert.equal(finEv.status, 'success');
+      assert.equal(finEv.output[0].done, true);
+    }
+
+    // Pastikan urutan lifecycle minimal terpenuhi
+    const types = received.filter((e) => 'executionId' in e && e.executionId === initialExec.id).map((e) => e.type);
+    assert.ok(types.includes('execution.started'));
+    assert.ok(types.includes('node.started'));
+    assert.ok(types.includes('node.finished'));
+    assert.ok(types.includes('execution.updated'));
+    assert.ok(types.includes('execution.finished'));
+
+    // 5. Hapus satuan & bersihkan memancarkan event WS
+    assert.equal((await fetch(`${httpBase}/executions/${initialExec.id}`, { method: 'DELETE' })).status, 204);
+    await waitEvent((e) => e.type === 'execution.deleted' && e.executionId === initialExec.id);
+
+    const syncRun = await fetch(`${httpBase}/workflows/wf-live/run`, { method: 'POST', body: '{}' });
+    assert.equal(syncRun.status, 200);
+    const syncExec = (await syncRun.json()) as Execution;
+    assert.equal(syncExec.status, 'waiting');
+    const syncApp = await fetch(`${httpBase}/executions/${syncExec.id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ approved: [0], rejected: [] }),
+    });
+    assert.equal(syncApp.status, 200);
+    assert.equal((await syncApp.json() as Execution).status, 'success');
+    assert.equal((await fetch(`${httpBase}/executions?workflowId=wf-live`, { method: 'DELETE' })).status, 200);
+    const clrEv = await waitEvent((e) => e.type === 'executions.cleared' && e.workflowId === 'wf-live');
+    if (clrEv.type === 'executions.cleared') {
+      assert.deepEqual(clrEv.deletedIds, [syncExec.id]);
+    }
+
+    // 6. Proteksi keamanan WS: Origin asing & ENGINE_API_KEY
+    await assert.rejects(
+      new Promise<void>((resolve, reject) => {
+        const badOrigin = new WsClient(wsUrl, { headers: { origin: 'https://evil.example' } });
+        badOrigin.once('open', () => {
+          badOrigin.close();
+          resolve();
+        });
+        badOrigin.once('unexpected-response', (_req, res) => {
+          res.resume();
+          reject(new Error(`HTTP ${res.statusCode}`));
+        });
+        badOrigin.once('error', reject);
+      }),
+      /HTTP 403/,
+    );
+
+    process.env.ENGINE_API_KEY = 'kunci-ws-rahasia';
+    try {
+      await assert.rejects(
+        new Promise<void>((resolve, reject) => {
+          const noKey = new WsClient(wsUrl);
+          noKey.once('open', () => {
+            noKey.close();
+            resolve();
+          });
+          noKey.once('unexpected-response', (_req, res) => {
+            res.resume();
+            reject(new Error(`HTTP ${res.statusCode}`));
+          });
+          noKey.once('error', reject);
+        }),
+        /HTTP 401/,
+      );
+
+      const withKey = new WsClient(wsUrl, { headers: { 'x-engine-key': 'kunci-ws-rahasia' } });
+      await new Promise<void>((resolve, reject) => {
+        withKey.once('open', () => resolve());
+        withKey.once('error', reject);
+      });
+      withKey.close();
+    } finally {
+      delete process.env.ENGINE_API_KEY;
+    }
+  } finally {
+    ws?.close();
+    wsHandle.close();
+    httpSrv.close();
+    slowSrv.close();
+    localStore.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 

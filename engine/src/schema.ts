@@ -30,16 +30,37 @@ const llmParams = {
   reasoning: z.enum(['provider-default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
 };
 
-export const Tool = z.strictObject({
+const toolBase = {
   name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/, 'hanya huruf, angka, _ dan - (maks 64)'),
   description: z.string(),
   inputSchema: z.record(z.string(), z.unknown()).default({ type: 'object', properties: {} }),
+};
+
+export const HttpTool = z.strictObject({
+  kind: z.literal('http').default('http'),
+  ...toolBase,
   method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('POST'),
   url: z.string().min(1),
   credential: z.string().min(1).optional(),
   /** Nama header untuk credential (nilai dikirim apa adanya); kosong = `Authorization: Bearer`. */
   credentialHeader: z.string().min(1).optional(),
 });
+
+export const WorkflowTool = z.strictObject({
+  kind: z.literal('workflow'),
+  ...toolBase,
+  workflowId: id,
+});
+
+export const KnowledgeTool = z.strictObject({
+  kind: z.literal('knowledge'),
+  name: toolBase.name,
+  description: toolBase.description,
+  collection: id,
+  topK: z.number().int().min(1).max(20).default(5),
+});
+
+export const Tool = z.union([HttpTool, WorkflowTool, KnowledgeTool]);
 
 export const Node = z.discriminatedUnion('type', [
   node('manualTrigger', {
@@ -77,6 +98,21 @@ export const Node = z.discriminatedUnion('type', [
   node('code', { code: z.string() }),
   node('llm', llmParams),
   node('agent', { ...llmParams, maxSteps: z.number().int().min(1).max(50).default(10), tools: z.array(Tool).default([]) }),
+  node('executeWorkflow', {
+    workflowId: id,
+    mode: z.enum(['batch', 'perItem']).default('batch'),
+    /** Hanya berlaku untuk mode `perItem`: menyisipkan hasil sub-workflow ke Item asli di field ini. */
+    field: z.string().min(1).optional(),
+  }),
+  node('knowledge', {
+    operation: z.enum(['search', 'upsert', 'delete']).default('search'),
+    collection: z.string().min(1),
+    query: z.string().optional(),
+    topK: z.number().int().min(1).max(20).default(5),
+    docId: z.string().optional(),
+    content: z.string().optional(),
+    field: z.string().min(1).default('knowledge'),
+  }),
   node('approval', { message: z.string().optional() }),
   node('result', {}),
 ]);
@@ -91,6 +127,9 @@ export const Workflow = z.strictObject({
 
 export type Node = z.infer<typeof Node>;
 export type Workflow = z.infer<typeof Workflow>;
+export type HttpTool = z.infer<typeof HttpTool>;
+export type WorkflowTool = z.infer<typeof WorkflowTool>;
+export type KnowledgeTool = z.infer<typeof KnowledgeTool>;
 export type Tool = z.infer<typeof Tool>;
 export type NodeType = Node['type'];
 
@@ -107,6 +146,8 @@ export const OUTPUTS: Record<NodeType, string[]> = {
   code: ['main'],
   llm: ['main'],
   agent: ['main'],
+  executeWorkflow: ['main'],
+  knowledge: ['main'],
   approval: ['approved', 'rejected'],
   result: [],
 };
@@ -177,11 +218,27 @@ export function validate(input: unknown): Validation {
         }
       }
     }
+    if (n.type === 'executeWorkflow' && n.params.mode === 'batch' && n.params.field !== undefined) {
+      errors.push({ message: `node "${n.id}": params.field hanya berlaku untuk mode "perItem"`, node: n.id });
+    }
+    if (n.type === 'knowledge') {
+      if (n.params.operation === 'search' && !n.params.query?.trim()) {
+        errors.push({ message: `node "${n.id}": operation "search" butuh params.query`, node: n.id });
+      }
+      if (n.params.operation === 'upsert') {
+        if (!n.params.docId?.trim()) errors.push({ message: `node "${n.id}": operation "upsert" butuh params.docId`, node: n.id });
+        if (!n.params.content?.trim()) errors.push({ message: `node "${n.id}": operation "upsert" butuh params.content`, node: n.id });
+      }
+      if (n.params.operation === 'delete' && !n.params.docId?.trim()) {
+        errors.push({ message: `node "${n.id}": operation "delete" butuh params.docId`, node: n.id });
+      }
+    }
     if (n.type === 'agent') {
       const names = n.params.tools.map((t) => t.name);
       const dup = names.find((name, i) => names.indexOf(name) !== i);
       if (dup) errors.push({ message: `node "${n.id}": nama tool "${dup}" duplikat`, node: n.id });
       for (const t of n.params.tools) {
+        if (t.kind === 'knowledge') continue;
         try {
           z.fromJSONSchema(t.inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
         } catch (e) {

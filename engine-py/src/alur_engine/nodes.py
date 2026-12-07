@@ -28,6 +28,16 @@ Item = dict[str, Any]
 Outputs = dict[str, list[Item]]
 GetCredential = Callable[[str], str]
 
+
+class RunContext(Protocol):
+    async def run_sub_workflow(
+        self, workflow_id: str, items: list[Item], item_index: int | None = None
+    ) -> dict[str, Any]: ...
+
+    async def knowledge_search(self, collection: str, query: str, top_k: int) -> dict[str, Any]: ...
+    async def knowledge_upsert(self, collection: str, doc_id: str, content: str) -> dict[str, Any]: ...
+    async def knowledge_delete(self, collection: str, doc_id: str) -> dict[str, Any]: ...
+
 DEFAULT_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 HTTP_TIMEOUT = ("HTTP_TIMEOUT_MS", 30_000)
 LLM_TIMEOUT = ("LLM_TIMEOUT_MS", 120_000)
@@ -657,16 +667,24 @@ def _to_item(v: Any) -> Item:
 # ---------- Node Runners ----------
 
 
-async def _run_passthrough(_params: dict[str, Any], items: list[Item], _meta: dict[str, Any], _cred: GetCredential) -> Outputs:
+async def _run_passthrough(
+    _params: dict[str, Any], items: list[Item], _meta: dict[str, Any], _cred: GetCredential, _ctx: RunContext | None = None
+) -> Outputs:
     return {"main": items}
 
 
-async def _run_result(_params: dict[str, Any], _items: list[Item], _meta: dict[str, Any], _cred: GetCredential) -> Outputs:
+async def _run_result(
+    _params: dict[str, Any], _items: list[Item], _meta: dict[str, Any], _cred: GetCredential, _ctx: RunContext | None = None
+) -> Outputs:
     return {}
 
 
 async def _run_http_request(
-    params: dict[str, Any], items: list[Item], _meta: dict[str, Any], get_cred: GetCredential
+    params: dict[str, Any],
+    items: list[Item],
+    _meta: dict[str, Any],
+    get_cred: GetCredential,
+    _ctx: RunContext | None = None,
 ) -> Outputs:
     out: list[Item] = []
     max_bytes = env_int("MAX_RESPONSE_BYTES", DEFAULT_MAX_RESPONSE_BYTES)
@@ -764,7 +782,9 @@ async def _run_http_request(
     return {"main": out}
 
 
-async def _run_if(params: dict[str, Any], items: list[Item], _meta: dict[str, Any], _cred: GetCredential) -> Outputs:
+async def _run_if(
+    params: dict[str, Any], items: list[Item], _meta: dict[str, Any], _cred: GetCredential, _ctx: RunContext | None = None
+) -> Outputs:
     out: Outputs = {"true": [], "false": []}
     op = params["operator"]
     for item in items:
@@ -794,12 +814,16 @@ async def _run_if(params: dict[str, Any], items: list[Item], _meta: dict[str, An
     return out
 
 
-async def _run_code(params: dict[str, Any], items: list[Item], _meta: dict[str, Any], _cred: GetCredential) -> Outputs:
+async def _run_code(
+    params: dict[str, Any], items: list[Item], _meta: dict[str, Any], _cred: GetCredential, _ctx: RunContext | None = None
+) -> Outputs:
     result = await run_isolated_code(params["code"], items)
     return {"main": [_to_item(x) for x in result]}
 
 
-async def _run_llm(params: dict[str, Any], items: list[Item], meta: dict[str, Any], get_cred: GetCredential) -> Outputs:
+async def _run_llm(
+    params: dict[str, Any], items: list[Item], meta: dict[str, Any], get_cred: GetCredential, _ctx: RunContext | None = None
+) -> Outputs:
     model = await _language_model(params, get_cred)
     add_usage = _track_usage(meta)
     output_mode: Literal["text", "json"] = params.get("output", "text")
@@ -830,15 +854,60 @@ async def _run_llm(params: dict[str, Any], items: list[Item], meta: dict[str, An
     return {"main": out}
 
 
+async def _run_knowledge(
+    params: dict[str, Any],
+    items: list[Item],
+    _meta: dict[str, Any],
+    _cred: GetCredential,
+    ctx: RunContext | None = None,
+) -> Outputs:
+    if ctx is None:
+        raise RuntimeError("konteks knowledge tidak tersedia")
+    op = params.get("operation", "search")
+    field = params.get("field", "knowledge")
+    top_k = int(params.get("topK", 5))
+    out: list[Item] = []
+    for item in items:
+        collection = to_str(resolve(params["collection"], item)).strip()
+        if not collection:
+            raise ValueError("params.collection tidak boleh kosong")
+        if op == "search":
+            query = to_str(resolve(params.get("query") or "", item))
+            result = await ctx.knowledge_search(collection, query, top_k)
+        elif op == "upsert":
+            doc_id = to_str(resolve(params.get("docId") or "", item)).strip()
+            content = to_str(resolve(params.get("content") or "", item))
+            result = await ctx.knowledge_upsert(collection, doc_id, content)
+        else:
+            doc_id = to_str(resolve(params.get("docId") or "", item)).strip()
+            result = await ctx.knowledge_delete(collection, doc_id)
+        out.append({**item, field: result})
+    return {"main": out}
+
+
 async def _run_agent(
-    params: dict[str, Any], items: list[Item], meta: dict[str, Any], get_cred: GetCredential
+    params: dict[str, Any], items: list[Item], meta: dict[str, Any], get_cred: GetCredential, ctx: RunContext | None = None
 ) -> Outputs:
     model = await _language_model(params, get_cred)
     tools_cfg: list[dict[str, Any]] = params.get("tools", [])
-    # Cek semua credential Tool di depan sebelum memanggil model.
+    # Cek semua credential Tool HTTP di depan sebelum memanggil model.
     for t in tools_cfg:
-        if t.get("credential"):
+        if t.get("kind", "http") == "http" and t.get("credential"):
             get_cred(t["credential"])
+
+    model_tools: list[dict[str, Any]] = [
+        {
+            **t,
+            "inputSchema": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "Kata kunci atau pertanyaan pencarian"}},
+                "required": ["query"],
+            },
+        }
+        if t.get("kind") == "knowledge"
+        else t
+        for t in tools_cfg
+    ]
 
     tool_calls_log: list[dict[str, Any]] = []
     meta["toolCalls"] = tool_calls_log
@@ -861,7 +930,7 @@ async def _run_agent(
                 system_text=system_text,
                 output_mode=output_mode,
                 schema=params.get("schema"),
-                tools_cfg=tools_cfg,
+                tools_cfg=model_tools,
                 tools_by_name=tools_by_name,
                 max_steps=max_steps,
                 max_retries=params.get("maxRetries"),
@@ -869,6 +938,7 @@ async def _run_agent(
                 item_index=index,
                 item=item,
                 get_cred=get_cred,
+                ctx=ctx,
                 add_usage=add_usage,
                 tool_calls_log=tool_calls_log,
                 checker=checker,
@@ -894,6 +964,7 @@ async def _run_agent_item(
     item_index: int,
     item: Item,
     get_cred: GetCredential,
+    ctx: RunContext | None,
     add_usage: Callable[[int, int], None],
     tool_calls_log: list[dict[str, Any]],
     checker: Callable[[Any], None] | None,
@@ -914,19 +985,59 @@ async def _run_agent_item(
             messages.append({"role": "assistant", "content": res.text, "tool_calls": res.tool_calls})
             for tc in res.tool_calls:
                 t_def = tools_by_name.get(tc["name"])
+                child_execution_id: str | None = None
                 if t_def is None:
                     result = {"status": 0, "response": {"error": f'tool "{tc["name"]}" tidak ditemukan'}}
+                elif t_def.get("kind", "http") == "knowledge":
+                    try:
+                        if ctx is None:
+                            raise RuntimeError("konteks knowledge tidak tersedia")
+                        args_obj = tc.get("args") or {}
+                        query_val = to_str(args_obj.get("query") or "")
+                        res_data = await ctx.knowledge_search(t_def["collection"], query_val, int(t_def.get("topK", 5)))
+                        result = {"status": 200, "response": res_data}
+                    except Exception as exc:
+                        result = {"status": 0, "response": {"error": str(exc)}}
+                elif t_def.get("kind", "http") == "workflow":
+                    try:
+                        if ctx is None:
+                            raise RuntimeError("konteks sub-workflow tidak tersedia")
+                        args_obj = tc.get("args") or {}
+                        child = await ctx.run_sub_workflow(t_def["workflowId"], [_to_item(args_obj)], item_index)
+                        child_execution_id = child["id"]
+                        if child["status"] == "success":
+                            out = child.get("output", [])
+                            result = {"status": 200, "response": out[0] if len(out) == 1 else out}
+                        elif child["status"] == "waiting":
+                            result = {
+                                "status": 409,
+                                "response": {
+                                    "error": f'workflow "{t_def["workflowId"]}" berhenti menunggu persetujuan',
+                                    "childExecutionId": child["id"],
+                                },
+                            }
+                        else:
+                            result = {
+                                "status": 0,
+                                "response": {
+                                    "error": child.get("error") or "sub-workflow gagal",
+                                    "childExecutionId": child["id"],
+                                },
+                            }
+                    except Exception as exc:
+                        result = {"status": 0, "response": {"error": str(exc)}}
                 else:
                     result = await _call_tool(t_def, tc.get("args") or {}, item, get_cred)
-                tool_calls_log.append(
-                    {
-                        "item": item_index,
-                        "name": tc["name"],
-                        "args": tc.get("args") or {},
-                        "status": result["status"],
-                        "response": result["response"],
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "item": item_index,
+                    "name": tc["name"],
+                    "args": tc.get("args") or {},
+                    "status": result["status"],
+                    "response": result["response"],
+                }
+                if child_execution_id is not None:
+                    entry["childExecutionId"] = child_execution_id
+                tool_calls_log.append(entry)
                 messages.append(
                     {
                         "role": "tool",
@@ -946,7 +1057,10 @@ async def _run_agent_item(
     raise RuntimeError(f"agent belum memberi jawaban akhir setelah {max_steps} langkah")
 
 
-RunnerFn = Callable[[dict[str, Any], list[Item], dict[str, Any], GetCredential], Awaitable[Outputs]]
+RunnerFn = Callable[
+    [dict[str, Any], list[Item], dict[str, Any], GetCredential, RunContext | None],
+    Awaitable[Outputs],
+]
 
 RUNNERS: dict[str, RunnerFn] = {
     "manualTrigger": _run_passthrough,
@@ -959,4 +1073,5 @@ RUNNERS: dict[str, RunnerFn] = {
     "code": _run_code,
     "llm": _run_llm,
     "agent": _run_agent,
+    "knowledge": _run_knowledge,
 }

@@ -2,6 +2,7 @@
   import { CATALOG, CATEGORIES, NODE_TYPES, TONE_CLASSES, type ExecutionSummary, type NodeType } from '../catalog.ts';
   import GuideDialog from './GuideDialog.svelte';
   import Icon from './Icon.svelte';
+  import KnowledgeDialog from './KnowledgeDialog.svelte';
 
   const ID_PATTERN = /^[\w-]+$/;
   const darkFocus = 'focus-visible:outline-2 focus-visible:outline-pine-100 focus-visible:outline-offset-2';
@@ -18,6 +19,10 @@
     onCreateWorkflow: (id: string) => void;
     onAddNode: (type: NodeType) => void;
     onOpenExecution: (id: string) => void;
+    onDeleteExecution: (id: string) => Promise<void>;
+    onClearExecutions: () => Promise<void>;
+    knowledgeCount: number;
+    onKnowledgeChanged: () => void;
   };
 
   let {
@@ -32,13 +37,30 @@
     onCreateWorkflow,
     onAddNode,
     onOpenExecution,
+    onDeleteExecution,
+    onClearExecutions,
+    knowledgeCount,
+    onKnowledgeChanged,
   }: Props = $props();
 
   let creating = $state(false);
   let draftId = $state('');
   let createError = $state('');
   let guideOpen = $state(false);
+  let knowledgeOpen = $state(false);
   let createInputEl: HTMLInputElement | undefined = $state();
+  let confirmClear = $state(false);
+  let clearing = $state(false);
+  let confirmDeleteExecId = $state<string | null>(null);
+  let deletingExecId = $state<string | null>(null);
+
+  const clearableCount = $derived(executions.filter((e) => e.status === 'success' || e.status === 'failed').length);
+
+  $effect(() => {
+    void workflowId;
+    confirmClear = false;
+    confirmDeleteExecId = null;
+  });
 
   $effect(() => {
     if (creating) createInputEl?.focus();
@@ -203,55 +225,159 @@
       </section>
 
       <section class="mt-6 border-t border-white/12 pt-4">
-        <div class="mb-2 flex items-center justify-between">
+        <div class="mb-2 flex items-center justify-between gap-2">
           <h2 class="text-[11px] font-semibold uppercase tracking-[0.08em] text-pine-100">Riwayat Execution</h2>
-          <Icon icon="lucide:clock" class="size-3.5 text-pine-200" />
-        </div>
-        <ul class="space-y-1">
-          {#each executions as e (e.id)}
-            {@const active = e.id === activeExecId}
-            <li>
+          <div class="flex items-center gap-1.5">
+            {#if clearableCount > 0 && !confirmClear}
               <button
                 type="button"
                 onclick={() => {
-                  onOpenExecution(e.id);
-                  onCloseMobile();
+                  confirmClear = true;
+                  confirmDeleteExecId = null;
                 }}
-                class="flex w-full items-center justify-between gap-2 rounded-[5px] px-2.5 py-1.5 text-left font-mono text-[11px] tabular-nums transition-colors {darkFocus} {active
-                  ? 'bg-pine-800 text-white ring-1 ring-pine-200/40'
-                  : 'text-[#ECF2EE] hover:bg-pine-800/55 hover:text-white'}"
+                title="Hapus semua riwayat selesai (success/failed)"
+                class="rounded border border-white/25 px-1.5 py-0.5 text-[10px] font-semibold text-pine-100 transition-colors hover:border-[#FCA5A5]/60 hover:bg-pine-800 hover:text-white {darkFocus}"
               >
-                <span class="flex min-w-0 items-center gap-1.5">
-                  <Icon
-                    icon={e.status === 'success'
-                      ? 'lucide:circle-check'
-                      : e.status === 'failed'
-                        ? 'lucide:circle-x'
-                        : e.status === 'waiting'
-                          ? 'lucide:user-check'
-                          : 'lucide:loader-circle'}
-                    class="size-3.5 shrink-0 {e.status === 'success'
+                Bersihkan
+              </button>
+            {/if}
+            <Icon icon="lucide:clock" class="size-3.5 text-pine-200" />
+          </div>
+        </div>
+        {#if confirmClear}
+          <div class="mb-2 flex items-center justify-between gap-2 rounded-[5px] border border-[#FCA5A5]/40 bg-pine-950/90 px-2.5 py-1.5 text-[11px]">
+            <span class="text-[#FECACA]">Hapus {clearableCount} riwayat?</span>
+            <div class="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={clearing}
+                onclick={async () => {
+                  clearing = true;
+                  try {
+                    await onClearExecutions();
+                    confirmClear = false;
+                  } finally {
+                    clearing = false;
+                  }
+                }}
+                class="rounded bg-fail px-2 py-0.5 font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50 {darkFocus}"
+              >
+                {clearing ? '…' : 'Hapus'}
+              </button>
+              <button
+                type="button"
+                disabled={clearing}
+                onclick={() => (confirmClear = false)}
+                class="rounded px-1.5 py-0.5 text-pine-100 hover:bg-pine-800 {darkFocus}"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        {/if}
+        <ul class="space-y-1">
+          {#each executions as e (e.id)}
+            {@const active = e.id === activeExecId}
+            {@const confirmingWait = confirmDeleteExecId === e.id}
+            {@const deleting = deletingExecId === e.id}
+            <li class="space-y-1">
+              <div class="group flex items-center gap-1">
+                <button
+                  type="button"
+                  onclick={() => {
+                    onOpenExecution(e.id);
+                    onCloseMobile();
+                  }}
+                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[5px] px-2.5 py-1.5 text-left font-mono text-[11px] tabular-nums transition-colors {darkFocus} {active
+                    ? 'bg-pine-800 text-white ring-1 ring-pine-200/40'
+                    : 'text-[#ECF2EE] hover:bg-pine-800/55 hover:text-white'}"
+                >
+                  <span class="flex min-w-0 items-center gap-1.5">
+                    <Icon
+                      icon={e.status === 'success'
+                        ? 'lucide:circle-check'
+                        : e.status === 'failed'
+                          ? 'lucide:circle-x'
+                          : e.status === 'waiting'
+                            ? 'lucide:user-check'
+                            : 'lucide:loader-circle'}
+                      class="size-3.5 shrink-0 {e.status === 'success'
+                        ? 'text-[#86EFAC]'
+                        : e.status === 'failed'
+                          ? 'text-[#FCA5A5]'
+                          : e.status === 'waiting'
+                            ? 'text-[#5EEAD4]'
+                            : 'animate-spin text-pine-100'}"
+                    />
+                    <span class="truncate">{new Date(e.startedAt).toLocaleTimeString('id-ID')}</span>
+                  </span>
+                  <span
+                    class="shrink-0 text-[10px] font-semibold {e.status === 'success'
                       ? 'text-[#86EFAC]'
                       : e.status === 'failed'
                         ? 'text-[#FCA5A5]'
                         : e.status === 'waiting'
                           ? 'text-[#5EEAD4]'
                           : 'text-pine-100'}"
-                  />
-                  <span class="truncate">{new Date(e.startedAt).toLocaleTimeString('id-ID')}</span>
-                </span>
-                <span
-                  class="shrink-0 text-[10px] font-semibold {e.status === 'success'
-                    ? 'text-[#86EFAC]'
-                    : e.status === 'failed'
-                      ? 'text-[#FCA5A5]'
-                      : e.status === 'waiting'
-                        ? 'text-[#5EEAD4]'
-                        : 'text-pine-100'}"
-                >
-                  {e.status}
-                </span>
-              </button>
+                  >
+                    {e.status}
+                  </span>
+                </button>
+                {#if e.status !== 'running'}
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    aria-label="Hapus execution {e.id}"
+                    title="Hapus riwayat execution"
+                    onclick={async () => {
+                      if (e.status === 'waiting') {
+                        confirmDeleteExecId = confirmingWait ? null : e.id;
+                        return;
+                      }
+                      deletingExecId = e.id;
+                      try {
+                        await onDeleteExecution(e.id);
+                      } finally {
+                        deletingExecId = null;
+                      }
+                    }}
+                    class="shrink-0 rounded p-1 text-pine-200 opacity-75 transition-colors hover:bg-pine-800 hover:text-[#FCA5A5] hover:opacity-100 disabled:opacity-40 {darkFocus}"
+                  >
+                    <Icon icon="lucide:trash" class="size-3.5" />
+                  </button>
+                {/if}
+              </div>
+              {#if confirmingWait}
+                <div class="flex items-center justify-between gap-2 rounded-[5px] border border-[#FCA5A5]/40 bg-pine-950/90 px-2 py-1 text-[11px]">
+                  <span class="text-[#FECACA]">Hapus waiting?</span>
+                  <div class="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onclick={async () => {
+                        deletingExecId = e.id;
+                        try {
+                          await onDeleteExecution(e.id);
+                          confirmDeleteExecId = null;
+                        } finally {
+                          deletingExecId = null;
+                        }
+                      }}
+                      class="rounded bg-fail px-2 py-0.5 font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50 {darkFocus}"
+                    >
+                      {deleting ? '…' : 'Hapus'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onclick={() => (confirmDeleteExecId = null)}
+                      class="rounded px-1.5 py-0.5 text-pine-100 hover:bg-pine-800 {darkFocus}"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </div>
+              {/if}
             </li>
           {/each}
           {#if executions.length === 0}
@@ -262,7 +388,19 @@
     {/if}
   </div>
 
-  <div class="shrink-0 border-t border-white/12 px-3.5 py-3">
+  <div class="shrink-0 space-y-2 border-t border-white/12 px-3.5 py-3">
+    <button
+      type="button"
+      onclick={() => (knowledgeOpen = true)}
+      aria-haspopup="dialog"
+      class="flex w-full items-center justify-between rounded-[5px] border border-white/25 px-2.5 py-1.5 text-[12px] font-semibold text-white transition-colors hover:border-pine-100 hover:bg-pine-800 {darkFocus}"
+    >
+      <span class="inline-flex items-center gap-2">
+        <Icon icon="lucide:database" class="size-3.5" />
+        Knowledge
+      </span>
+      <span class="rounded bg-white/15 px-1.5 font-mono text-[10px] tabular-nums">{knowledgeCount}</span>
+    </button>
     <button
       type="button"
       onclick={() => (guideOpen = true)}
@@ -273,5 +411,6 @@
       Panduan
     </button>
   </div>
+  <KnowledgeDialog open={knowledgeOpen} onClose={() => (knowledgeOpen = false)} onChanged={onKnowledgeChanged} />
   <GuideDialog open={guideOpen} onClose={() => (guideOpen = false)} />
 </aside>

@@ -11,9 +11,11 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from alur_engine.events import EventBus, execution_summary
+from alur_engine.knowledge import KnowledgeStore
 from alur_engine.net import env_int, safe_request_raw
-from alur_engine.nodes import RUNNERS, Item, resolve, to_str
-from alur_engine.schema import TRIGGERS, ValidationOk
+from alur_engine.nodes import RUNNERS, GetCredential, Item, RunContext, resolve, to_str
+from alur_engine.schema import TRIGGERS, ValidationErr, ValidationOk, validate
 from alur_engine.store import Store
 
 _in_flight_notifications: set[asyncio.Task[None]] = set()
@@ -105,14 +107,24 @@ def check_decision(count: int, decision: dict[str, Any]) -> str | None:
     return None
 
 
-async def execute(
+def _emit(events: EventBus | None, event: dict[str, Any]) -> None:
+    if events is not None:
+        events.emit(event)
+
+
+def create_execution(
     store: Store,
     workflow_id: str,
     validated: ValidationOk,
-    input_items: list[Item],
     exec_id: str | None = None,
+    *,
+    parent_execution_id: str | None = None,
+    parent_node_id: str | None = None,
+    parent_item_index: int | None = None,
+    call_stack: list[str] | None = None,
+    events: EventBus | None = None,
 ) -> dict[str, Any]:
-    """Mulai Execution baru."""
+    """Buat & simpan snapshot awal Execution lalu pancarkan event execution.started."""
     exec_data: dict[str, Any] = {
         "id": exec_id or str(uuid.uuid4()),
         "workflowId": workflow_id,
@@ -121,12 +133,74 @@ async def execute(
         "workflow": validated.workflow,
         "nodes": {},
         "output": [],
+        "callStack": [*(call_stack or []), workflow_id],
     }
+    if parent_execution_id is not None:
+        exec_data["parentExecutionId"] = parent_execution_id
+    if parent_node_id is not None:
+        exec_data["parentNodeId"] = parent_node_id
+    if parent_item_index is not None:
+        exec_data["parentItemIndex"] = parent_item_index
     store.save_execution(exec_data)
-    return await _proceed(store, exec_data, validated.order, input_items)
+    _emit(
+        events,
+        {
+            "type": "execution.started",
+            "workflowId": workflow_id,
+            "executionId": exec_data["id"],
+            "execution": execution_summary(exec_data),
+        },
+    )
+    return exec_data
 
 
-def prepare_resume(store: Store, exec_data: dict[str, Any], decision: dict[str, list[int]]) -> dict[str, Any]:
+async def run_created_execution(
+    store: Store,
+    exec_data: dict[str, Any],
+    order: list[dict[str, Any]],
+    input_items: list[Item],
+    *,
+    knowledge: KnowledgeStore | None = None,
+    events: EventBus | None = None,
+) -> dict[str, Any]:
+    return await _proceed(store, exec_data, order, input_items, knowledge=knowledge, events=events)
+
+
+async def execute(
+    store: Store,
+    workflow_id: str,
+    validated: ValidationOk,
+    input_items: list[Item],
+    exec_id: str | None = None,
+    *,
+    parent_execution_id: str | None = None,
+    parent_node_id: str | None = None,
+    parent_item_index: int | None = None,
+    call_stack: list[str] | None = None,
+    knowledge: KnowledgeStore | None = None,
+    events: EventBus | None = None,
+) -> dict[str, Any]:
+    """Mulai Execution baru."""
+    exec_data = create_execution(
+        store,
+        workflow_id,
+        validated,
+        exec_id,
+        parent_execution_id=parent_execution_id,
+        parent_node_id=parent_node_id,
+        parent_item_index=parent_item_index,
+        call_stack=call_stack,
+        events=events,
+    )
+    return await _proceed(store, exec_data, validated.order, input_items, knowledge=knowledge, events=events)
+
+
+def prepare_resume(
+    store: Store,
+    exec_data: dict[str, Any],
+    decision: dict[str, list[int]],
+    events: EventBus | None = None,
+) -> dict[str, Any]:
     """
     Terapkan keputusan Approval dan simpan status `running` secara sinkron (tanpa await),
     sehingga panggilan /approve paralel kedua langsung tertolak 409.
@@ -147,6 +221,28 @@ def prepare_resume(store: Store, exec_data: dict[str, Any], decision: dict[str, 
     exec_data["output"] = [*approved, *rejected]
     exec_data["status"] = "running"
     store.save_execution(exec_data)
+    _emit(
+        events,
+        {
+            "type": "node.finished",
+            "workflowId": exec_data["workflowId"],
+            "executionId": exec_data["id"],
+            "nodeId": node_id,
+            "run": run,
+            "output": exec_data["output"],
+        },
+    )
+    _emit(
+        events,
+        {
+            "type": "execution.updated",
+            "workflowId": exec_data["workflowId"],
+            "executionId": exec_data["id"],
+            "execution": execution_summary(exec_data),
+            "status": exec_data["status"],
+            "output": exec_data["output"],
+        },
+    )
     return exec_data
 
 
@@ -155,10 +251,390 @@ async def resume(
     exec_data: dict[str, Any],
     order: list[dict[str, Any]],
     decision: dict[str, list[int]],
+    knowledge: KnowledgeStore | None = None,
+    events: EventBus | None = None,
 ) -> dict[str, Any]:
     """Lanjutkan Execution yang `waiting` setelah keputusan Approval (ADR 0003)."""
-    prepare_resume(store, exec_data, decision)
-    return await _proceed(store, exec_data, order, [])
+    prepare_resume(store, exec_data, decision, events=events)
+    return await finish_resume(store, exec_data, order, knowledge=knowledge, events=events)
+
+
+async def finish_resume(
+    store: Store,
+    exec_data: dict[str, Any],
+    order: list[dict[str, Any]],
+    knowledge: KnowledgeStore | None = None,
+    events: EventBus | None = None,
+) -> dict[str, Any]:
+    """Lanjutkan node hilir dan rambatkan ke Execution induk bila ada."""
+    resumed = await _proceed(store, exec_data, order, [], knowledge=knowledge, events=events)
+    if resumed.get("status") != "waiting" and resumed.get("parentExecutionId"):
+        await resume_parent_chain(store, resumed, knowledge=knowledge, events=events)
+    return resumed
+
+
+def _format_per_item_field_output(output: list[Item]) -> Any:
+    if len(output) == 0:
+        return None
+    if len(output) == 1:
+        return output[0]
+    return output
+
+
+async def _run_child_workflow(
+    store: Store,
+    parent_exec: dict[str, Any],
+    parent_node_id: str,
+    target_workflow_id: str,
+    items: list[Item],
+    parent_item_index: int | None = None,
+    knowledge: KnowledgeStore | None = None,
+    events: EventBus | None = None,
+) -> dict[str, Any]:
+    call_stack: list[str] = list(parent_exec.get("callStack") or [parent_exec["workflowId"]])
+    if target_workflow_id in call_stack:
+        chain = " -> ".join([*call_stack, target_workflow_id])
+        raise RuntimeError(f"siklus sub-workflow terdeteksi: {chain}")
+    max_depth = env_int("SUBWORKFLOW_MAX_DEPTH", 5)
+    if len(call_stack) >= max_depth:
+        raise RuntimeError(f"kedalaman sub-workflow melebihi batas {max_depth}")
+    raw = store.get_workflow(target_workflow_id)
+    if raw is None:
+        raise RuntimeError(f'sub-workflow "{target_workflow_id}" tidak ditemukan')
+    v = validate(raw)
+    if isinstance(v, ValidationErr):
+        first_msg = v.errors[0]["message"] if v.errors else "schema tidak valid"
+        raise RuntimeError(f'sub-workflow "{target_workflow_id}" tidak valid: {first_msg}')
+    return await execute(
+        store,
+        target_workflow_id,
+        v,
+        items,
+        parent_execution_id=parent_exec["id"],
+        parent_node_id=parent_node_id,
+        parent_item_index=parent_item_index,
+        call_stack=call_stack,
+        knowledge=knowledge,
+        events=events,
+    )
+
+
+async def _run_execute_workflow_node(
+    store: Store,
+    exec_data: dict[str, Any],
+    node: dict[str, Any],
+    items: list[Item],
+    resolved_child: dict[str, Any] | None = None,
+    knowledge: KnowledgeStore | None = None,
+    events: EventBus | None = None,
+) -> str:
+    nid = node["id"]
+    params = node["params"]
+    target_id = params["workflowId"]
+    mode = params.get("mode", "batch")
+    field = params.get("field")
+
+    prev_meta = dict(exec_data["nodes"][nid].get("meta") or {}) if resolved_child is not None else {}
+    started_dt = datetime.now(UTC)
+    started_iso = str(prev_meta.get("startedAt") or started_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+    started_parsed = datetime.fromisoformat(started_iso.replace("Z", "+00:00"))
+
+    def calc_duration_ms() -> int:
+        return max(0, int((datetime.now(UTC) - started_parsed).total_seconds() * 1000))
+
+    child_executions: list[dict[str, Any]] = [dict(c) for c in prev_meta.get("childExecutions", [])]
+    completed_outputs: list[Item] = list(prev_meta.get("completedOutputs", []))
+    start_index: int = int(prev_meta.get("nextItemIndex", 0))
+
+    running_entry: dict[str, Any] = {
+        "status": "running",
+        "input": items,
+        "startedAt": started_iso,
+    }
+    if child_executions:
+        running_entry["meta"] = {"childExecutions": child_executions}
+    exec_data["nodes"][nid] = running_entry
+    store.save_execution(exec_data)
+    _emit(
+        events,
+        {
+            "type": "node.started",
+            "workflowId": exec_data["workflowId"],
+            "executionId": exec_data["id"],
+            "nodeId": nid,
+            "run": running_entry,
+        },
+    )
+
+    def fail_node(message: str) -> str:
+        entry: dict[str, Any] = {
+            "status": "failed",
+            "input": items,
+            "error": message,
+            "startedAt": started_iso,
+            "durationMs": calc_duration_ms(),
+        }
+        if child_executions:
+            entry["meta"] = {"childExecutions": child_executions}
+        exec_data["nodes"][nid] = entry
+        exec_data["status"] = "failed"
+        exec_data["error"] = f'node "{nid}": {message}'
+        store.save_execution(exec_data)
+        _emit(
+            events,
+            {
+                "type": "node.finished",
+                "workflowId": exec_data["workflowId"],
+                "executionId": exec_data["id"],
+                "nodeId": nid,
+                "run": entry,
+                "output": exec_data["output"],
+            },
+        )
+        return "failed"
+
+    def pause_node(waiting_child_id: str, next_item_index: int) -> str:
+        wait_entry: dict[str, Any] = {
+            "status": "waiting",
+            "input": items,
+            "meta": {
+                "childExecutions": child_executions,
+                "waitingChildExecutionId": waiting_child_id,
+                "mode": mode,
+                "completedOutputs": completed_outputs,
+                "nextItemIndex": next_item_index,
+                "startedAt": started_iso,
+            },
+        }
+        exec_data["nodes"][nid] = wait_entry
+        exec_data["status"] = "waiting"
+        store.save_execution(exec_data)
+        _emit(
+            events,
+            {
+                "type": "node.finished",
+                "workflowId": exec_data["workflowId"],
+                "executionId": exec_data["id"],
+                "nodeId": nid,
+                "run": wait_entry,
+                "output": exec_data["output"],
+            },
+        )
+        _emit(
+            events,
+            {
+                "type": "execution.updated",
+                "workflowId": exec_data["workflowId"],
+                "executionId": exec_data["id"],
+                "execution": execution_summary(exec_data),
+                "status": exec_data["status"],
+                "output": exec_data["output"],
+            },
+        )
+        return "waiting"
+
+    if resolved_child is not None:
+        for entry in child_executions:
+            if entry["executionId"] == resolved_child["id"]:
+                entry["status"] = resolved_child["status"]
+        if resolved_child["status"] == "failed":
+            err = resolved_child.get("error") or "error tidak diketahui"
+            return fail_node(f'sub-workflow "{target_id}" ({resolved_child["id"]}) gagal: {err}')
+        if resolved_child["status"] == "success":
+            if mode == "batch":
+                completed_outputs = list(resolved_child.get("output", []))
+                done_entry: dict[str, Any] = {
+                    "status": "success",
+                    "input": items,
+                    "output": {"main": completed_outputs},
+                    "startedAt": started_iso,
+                    "durationMs": calc_duration_ms(),
+                    "meta": {"childExecutions": child_executions},
+                }
+                exec_data["nodes"][nid] = done_entry
+                exec_data["output"] = completed_outputs
+                store.save_execution(exec_data)
+                _emit(
+                    events,
+                    {
+                        "type": "node.finished",
+                        "workflowId": exec_data["workflowId"],
+                        "executionId": exec_data["id"],
+                        "nodeId": nid,
+                        "run": done_entry,
+                        "output": exec_data["output"],
+                    },
+                )
+                return "done"
+            if field:
+                completed_outputs.append({**items[start_index], field: _format_per_item_field_output(resolved_child.get("output", []))})
+            else:
+                completed_outputs.extend(resolved_child.get("output", []))
+            start_index += 1
+    elif mode == "batch":
+        try:
+            child = await _run_child_workflow(store, exec_data, nid, target_id, items, knowledge=knowledge, events=events)
+        except Exception as exc:
+            return fail_node(str(exc))
+        child_executions.append({"executionId": child["id"], "workflowId": target_id, "status": child["status"]})
+        if child["status"] == "waiting":
+            return pause_node(child["id"], 0)
+        if child["status"] == "failed":
+            err = child.get("error") or "error tidak diketahui"
+            return fail_node(f'sub-workflow "{target_id}" ({child["id"]}) gagal: {err}')
+        completed_outputs = list(child.get("output", []))
+
+    if mode == "perItem":
+        for idx in range(start_index, len(items)):
+            try:
+                child = await _run_child_workflow(
+                    store, exec_data, nid, target_id, [items[idx]], idx, knowledge=knowledge, events=events
+                )
+            except Exception as exc:
+                return fail_node(str(exc))
+            child_executions.append(
+                {"executionId": child["id"], "workflowId": target_id, "itemIndex": idx, "status": child["status"]}
+            )
+            if child["status"] == "waiting":
+                return pause_node(child["id"], idx)
+            if child["status"] == "failed":
+                err = child.get("error") or "error tidak diketahui"
+                return fail_node(f'sub-workflow "{target_id}" ({child["id"]}) gagal: {err}')
+            if field:
+                completed_outputs.append({**items[idx], field: _format_per_item_field_output(child.get("output", []))})
+            else:
+                completed_outputs.extend(child.get("output", []))
+
+    done_entry_final: dict[str, Any] = {
+        "status": "success",
+        "input": items,
+        "output": {"main": completed_outputs},
+        "startedAt": started_iso,
+        "durationMs": calc_duration_ms(),
+        "meta": {"childExecutions": child_executions},
+    }
+    exec_data["nodes"][nid] = done_entry_final
+    exec_data["output"] = completed_outputs
+    store.save_execution(exec_data)
+    _emit(
+        events,
+        {
+            "type": "node.finished",
+            "workflowId": exec_data["workflowId"],
+            "executionId": exec_data["id"],
+            "nodeId": nid,
+            "run": done_entry_final,
+            "output": exec_data["output"],
+        },
+    )
+    return "done"
+
+
+async def resume_parent_chain(
+    store: Store,
+    child_exec: dict[str, Any],
+    knowledge: KnowledgeStore | None = None,
+    events: EventBus | None = None,
+) -> None:
+    """Lanjutkan Execution induk (dan leluhurnya secara berantai) saat Execution anak keluar dari `waiting`."""
+    current = child_exec
+    while current.get("status") != "waiting" and current.get("parentExecutionId") and current.get("parentNodeId"):
+        parent = store.get_execution(current["parentExecutionId"])
+        if parent is None or parent.get("status") != "waiting" or waiting_node(parent) != current["parentNodeId"]:
+            break
+        node = next((n for n in parent["workflow"]["nodes"] if n["id"] == current["parentNodeId"]), None)
+        if node is None or node.get("type") != "executeWorkflow":
+            break
+        v = validate(parent["workflow"])
+        if not isinstance(v, ValidationOk):
+            break
+
+        parent["status"] = "running"
+        store.save_execution(parent)
+        _emit(
+            events,
+            {
+                "type": "execution.updated",
+                "workflowId": parent["workflowId"],
+                "executionId": parent["id"],
+                "execution": execution_summary(parent),
+                "status": parent["status"],
+                "output": parent["output"],
+            },
+        )
+
+        items = parent["nodes"][node["id"]]["input"]
+        outcome = await _run_execute_workflow_node(
+            store, parent, node, items, resolved_child=current, knowledge=knowledge, events=events
+        )
+        if outcome == "waiting":
+            break
+        if outcome == "failed":
+            parent["finishedAt"] = _now_iso()
+            store.save_execution(parent)
+            fin_ev: dict[str, Any] = {
+                "type": "execution.finished",
+                "workflowId": parent["workflowId"],
+                "executionId": parent["id"],
+                "execution": execution_summary(parent),
+                "status": parent["status"],
+                "output": parent["output"],
+                "finishedAt": parent["finishedAt"],
+            }
+            if parent.get("error") is not None:
+                fin_ev["error"] = parent["error"]
+            _emit(events, fin_ev)
+            notify(parent, "failed", node["id"])
+            current = parent
+            continue
+        current = await _proceed(store, parent, v.order, [], knowledge=knowledge, events=events)
+
+
+class _EngineRunContext:
+    def __init__(
+        self,
+        store: Store,
+        parent_exec: dict[str, Any],
+        parent_node_id: str,
+        knowledge: KnowledgeStore | None,
+        get_cred: GetCredential,
+        events: EventBus | None = None,
+    ) -> None:
+        self._store = store
+        self._parent_exec = parent_exec
+        self._parent_node_id = parent_node_id
+        self._knowledge = knowledge
+        self._get_cred = get_cred
+        self._events = events
+
+    async def run_sub_workflow(
+        self, workflow_id: str, items: list[Item], item_index: int | None = None
+    ) -> dict[str, Any]:
+        return await _run_child_workflow(
+            self._store,
+            self._parent_exec,
+            self._parent_node_id,
+            workflow_id,
+            items,
+            item_index,
+            knowledge=self._knowledge,
+            events=self._events,
+        )
+
+    async def knowledge_search(self, collection: str, query: str, top_k: int) -> dict[str, Any]:
+        if self._knowledge is None:
+            raise RuntimeError("konteks knowledge tidak tersedia")
+        return await self._knowledge.search(collection, query, top_k, get_cred=self._get_cred)
+
+    async def knowledge_upsert(self, collection: str, doc_id: str, content: str) -> dict[str, Any]:
+        if self._knowledge is None:
+            raise RuntimeError("konteks knowledge tidak tersedia")
+        return await self._knowledge.put_doc(collection, doc_id, content, get_cred=self._get_cred)
+
+    async def knowledge_delete(self, collection: str, doc_id: str) -> dict[str, Any]:
+        if self._knowledge is None:
+            raise RuntimeError("konteks knowledge tidak tersedia")
+        return self._knowledge.delete_doc(collection, doc_id)
 
 
 async def _proceed(
@@ -166,6 +642,8 @@ async def _proceed(
     exec_data: dict[str, Any],
     order: list[dict[str, Any]],
     input_items: list[Item],
+    knowledge: KnowledgeStore | None = None,
+    events: EventBus | None = None,
 ) -> dict[str, Any]:
     workflow = exec_data["workflow"]
     connections: list[dict[str, Any]] = workflow["connections"]
@@ -190,7 +668,20 @@ async def _proceed(
                     items.extend(src_out.get(conn.get("output", "main"), []))
 
         if not is_trigger and len(items) == 0:
-            exec_data["nodes"][nid] = {"status": "skipped", "input": []}
+            skipped_run: dict[str, Any] = {"status": "skipped", "input": []}
+            exec_data["nodes"][nid] = skipped_run
+            store.save_execution(exec_data)
+            _emit(
+                events,
+                {
+                    "type": "node.finished",
+                    "workflowId": exec_data["workflowId"],
+                    "executionId": exec_data["id"],
+                    "nodeId": nid,
+                    "run": skipped_run,
+                    "output": exec_data["output"],
+                },
+            )
             continue
 
         if node["type"] == "approval":
@@ -201,15 +692,62 @@ async def _proceed(
             exec_data["nodes"][nid] = node_run
             exec_data["status"] = "waiting"
             store.save_execution(exec_data)
+            _emit(
+                events,
+                {
+                    "type": "node.finished",
+                    "workflowId": exec_data["workflowId"],
+                    "executionId": exec_data["id"],
+                    "nodeId": nid,
+                    "run": node_run,
+                    "output": exec_data["output"],
+                },
+            )
+            _emit(
+                events,
+                {
+                    "type": "execution.updated",
+                    "workflowId": exec_data["workflowId"],
+                    "executionId": exec_data["id"],
+                    "execution": execution_summary(exec_data),
+                    "status": exec_data["status"],
+                    "output": exec_data["output"],
+                },
+            )
             notify(exec_data, "waiting", nid)
             return exec_data
+
+        if node["type"] == "executeWorkflow":
+            outcome = await _run_execute_workflow_node(
+                store, exec_data, node, items, knowledge=knowledge, events=events
+            )
+            if outcome == "waiting":
+                return exec_data
+            if outcome == "failed":
+                failed_node = nid
+                break
+            continue
 
         meta: dict[str, Any] = {}
         started_dt = datetime.now(UTC)
         started_iso = started_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        running_run: dict[str, Any] = {"status": "running", "input": items, "startedAt": started_iso}
+        exec_data["nodes"][nid] = running_run
+        store.save_execution(exec_data)
+        _emit(
+            events,
+            {
+                "type": "node.started",
+                "workflowId": exec_data["workflowId"],
+                "executionId": exec_data["id"],
+                "nodeId": nid,
+                "run": running_run,
+            },
+        )
+        ctx: RunContext = _EngineRunContext(store, exec_data, nid, knowledge, get_cred, events=events)
         try:
             runner = RUNNERS[node["type"]]
-            out = await runner(node["params"], items, meta, get_cred)
+            out = await runner(node["params"], items, meta, get_cred, ctx)
             duration_ms = max(0, int((datetime.now(UTC) - started_dt).total_seconds() * 1000))
             node_entry: dict[str, Any] = {
                 "status": "success",
@@ -223,6 +761,18 @@ async def _proceed(
             exec_data["nodes"][nid] = node_entry
             if node["type"] != "result":
                 exec_data["output"] = [itm for lst in out.values() for itm in lst]
+            store.save_execution(exec_data)
+            _emit(
+                events,
+                {
+                    "type": "node.finished",
+                    "workflowId": exec_data["workflowId"],
+                    "executionId": exec_data["id"],
+                    "nodeId": nid,
+                    "run": node_entry,
+                    "output": exec_data["output"],
+                },
+            )
         except Exception as exc:
             duration_ms = max(0, int((datetime.now(UTC) - started_dt).total_seconds() * 1000))
             err_msg = str(exc)
@@ -239,6 +789,18 @@ async def _proceed(
             exec_data["status"] = "failed"
             exec_data["error"] = f'node "{nid}": {err_msg}'
             failed_node = nid
+            store.save_execution(exec_data)
+            _emit(
+                events,
+                {
+                    "type": "node.finished",
+                    "workflowId": exec_data["workflowId"],
+                    "executionId": exec_data["id"],
+                    "nodeId": nid,
+                    "run": fail_entry,
+                    "output": exec_data["output"],
+                },
+            )
             break
 
     if exec_data["status"] == "running":
@@ -250,6 +812,18 @@ async def _proceed(
 
     exec_data["finishedAt"] = _now_iso()
     store.save_execution(exec_data)
+    finished_ev: dict[str, Any] = {
+        "type": "execution.finished",
+        "workflowId": exec_data["workflowId"],
+        "executionId": exec_data["id"],
+        "execution": execution_summary(exec_data),
+        "status": exec_data["status"],
+        "output": exec_data["output"],
+        "finishedAt": exec_data["finishedAt"],
+    }
+    if exec_data.get("error") is not None:
+        finished_ev["error"] = exec_data["error"]
+    _emit(events, finished_ev)
     if failed_node is not None:
         notify(exec_data, "failed", failed_node)
     return exec_data

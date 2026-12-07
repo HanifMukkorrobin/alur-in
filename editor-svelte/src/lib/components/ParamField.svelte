@@ -1,15 +1,17 @@
 <script lang="ts">
-  import type { CredentialInfo, Field } from '../catalog.ts';
+  import type { CredentialInfo, Field, KnowledgeCollectionSummary } from '../catalog.ts';
 
   type Props = {
     field: Field;
     value: unknown;
     workflowId: string;
+    workflows: { id: string; name: string | null }[];
+    collections: KnowledgeCollectionSummary[];
     credentials: CredentialInfo[];
     onChange: (v: unknown) => void;
   };
 
-  let { field, value, workflowId, credentials, onChange }: Props = $props();
+  let { field, value, workflowId, workflows, collections, credentials, onChange }: Props = $props();
 
   const listId = $props.id();
   const initial = $derived(value === undefined ? '' : typeof value === 'string' ? value : JSON.stringify(value, null, 2));
@@ -76,6 +78,33 @@
         <option value={opt}>{opt}</option>
       {/each}
     </select>
+  {:else if field.kind === 'workflow'}
+    <select value={String(value ?? '')} onchange={(e) => commit(e.currentTarget.value)} class="{inputClass} font-mono text-[12px]">
+      <option value="">— Pilih Workflow —</option>
+      {#each workflows as w (w.id)}
+        <option value={w.id}>
+          {w.name ? `${w.id} — ${w.name}` : w.id}{w.id === workflowId ? ' (workflow ini)' : ''}
+        </option>
+      {/each}
+    </select>
+  {:else if field.kind === 'collection'}
+    <input
+      list={listId}
+      value={text}
+      onfocus={() => (focused = true)}
+      oninput={(e) => (text = e.currentTarget.value)}
+      onblur={() => {
+        focused = false;
+        commit(text);
+      }}
+      placeholder="pilih atau tulis id koleksi"
+      class="{inputClass} font-mono text-[12px]"
+    />
+    <datalist id={listId}>
+      {#each collections as c (c.id)}
+        <option value={c.id}>{c.name} ({c.hasEmbedding ? 'Hybrid' : 'FTS5'})</option>
+      {/each}
+    </datalist>
   {:else if field.kind === 'number'}
     <input
       type="number"
