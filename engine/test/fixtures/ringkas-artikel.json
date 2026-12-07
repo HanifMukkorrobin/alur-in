@@ -1,0 +1,18 @@
+{
+  "name": "Ringkas artikel",
+  "nodes": [
+    { "id": "mulai", "type": "manualTrigger", "params": {} },
+    { "id": "ambil", "type": "httpRequest", "params": { "method": "GET", "url": "{{ json.baseUrl }}/articles" } },
+    {
+      "id": "ringkas",
+      "type": "llm",
+      "params": { "provider": "mock", "model": "text", "prompt": "Ringkas: {{ json.content }}", "output": "text", "field": "llm" }
+    },
+    { "id": "rapikan", "type": "code", "params": { "code": "return items.map(i => ({ title: i.title, summary: i.llm }))" } }
+  ],
+  "connections": [
+    { "from": "mulai", "output": "main", "to": "ambil" },
+    { "from": "ambil", "output": "main", "to": "ringkas" },
+    { "from": "ringkas", "output": "main", "to": "rapikan" }
+  ]
+}

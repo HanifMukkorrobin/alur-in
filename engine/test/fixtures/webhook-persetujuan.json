@@ -1,0 +1,8 @@
+{
+  "name": "Webhook dengan persetujuan",
+  "nodes": [
+    { "id": "masuk", "type": "webhookTrigger", "params": {} },
+    { "id": "tinjau", "type": "approval", "params": {} }
+  ],
+  "connections": [{ "from": "masuk", "output": "main", "to": "tinjau" }]
+}

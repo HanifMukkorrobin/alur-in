@@ -1,0 +1,8 @@
+{
+  "name": "Webhook echo",
+  "nodes": [
+    { "id": "masuk", "type": "webhookTrigger", "params": {} },
+    { "id": "balas", "type": "code", "params": { "code": "return items.map(i => ({ echo: i.body, x: i.query.x, method: i.method }))" } }
+  ],
+  "connections": [{ "from": "masuk", "output": "main", "to": "balas" }]
+}

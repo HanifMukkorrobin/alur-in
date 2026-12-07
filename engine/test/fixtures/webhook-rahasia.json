@@ -1,0 +1,8 @@
+{
+  "name": "Webhook ber-secret",
+  "nodes": [
+    { "id": "masuk", "type": "webhookTrigger", "params": { "secret": "ALUR_IN_TEST_WEBHOOK_SECRET" } },
+    { "id": "balas", "type": "code", "params": { "code": "return items" } }
+  ],
+  "connections": [{ "from": "masuk", "output": "main", "to": "balas" }]
+}

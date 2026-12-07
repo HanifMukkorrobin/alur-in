@@ -1,0 +1,19 @@
+{
+  "name": "LLM output JSON",
+  "nodes": [
+    { "id": "mulai", "type": "manualTrigger", "params": {} },
+    {
+      "id": "nilai",
+      "type": "llm",
+      "params": {
+        "provider": "mock",
+        "model": "json",
+        "prompt": "Nilai sentimen: {{ json.text }}",
+        "output": "json",
+        "schema": { "type": "object", "properties": { "sentiment": { "type": "string" } }, "required": ["sentiment"] },
+        "field": "analisis"
+      }
+    }
+  ],
+  "connections": [{ "from": "mulai", "output": "main", "to": "nilai" }]
+}

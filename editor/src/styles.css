@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Public Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-pine-950: #142C23;
+  --color-pine-900: #1B3B2F;
+  --color-pine-800: #265242;
+  --color-pine-700: #316653;
+  --color-pine-200: #B8D4C5;
+  --color-pine-100: #D8EAE0;
+
+  --color-canvas: #F4F5F0;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #FAFAF7;
+  --color-border: #D8DCD3;
+  --color-border-strong: #C2C8BC;
+
+  --color-ink: #16241D;
+  --color-ink-muted: #4A5D52;
+
+  --color-coral: #C84B31;
+  --color-coral-hover: #B03E26;
+  --color-coral-soft: #FDF1EE;
+
+  --color-ok: #166534;
+  --color-fail: #DC2626;
+  --color-skip: #64748B;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    caret-color: var(--color-coral);
+  }
+
+  ::selection {
+    background-color: #D8EAE0;
+    color: #142C23;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-pine-800);
+    outline-offset: 2px;
+  }
+
+  a {
+    text-underline-offset: 3px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #C2C8BC transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: #C2C8BC;
+    border-radius: 9999px;
+  }
+
+  .rail-scroll {
+    scrollbar-color: rgba(184, 212, 197, 0.35) transparent;
+  }
+
+  .rail-scroll::-webkit-scrollbar-thumb {
+    background-color: rgba(184, 212, 197, 0.35);
+  }
+}
+
+/* React Flow: selaras dengan palet Field Index */
+.react-flow__pane {
+  background-color: var(--color-canvas);
+}
+
+.react-flow__edge-path {
+  stroke: #7B8E83;
+  stroke-width: 2;
+  transition: stroke 180ms cubic-bezier(0.16, 1, 0.3, 1), stroke-width 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: #1B3B2F;
+  stroke-width: 2.5;
+}
+
+.react-flow__edge.edge-active .react-flow__edge-path {
+  stroke: #166534;
+  stroke-width: 2.4;
+}
+
+.react-flow__edge.edge-skipped .react-flow__edge-path {
+  stroke: #94A3B8;
+  stroke-width: 1.75;
+  stroke-dasharray: 6 4;
+}
+
+.react-flow__edge.has-error .react-flow__edge-path {
+  stroke: #DC2626;
+  stroke-width: 2.5;
+}
+
+.react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 2px solid #4A5D52;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms ease, background-color 150ms ease;
+}
+
+.react-flow__handle:hover {
+  transform: scale(1.25);
+  border-color: #C84B31;
+  background: #FDF1EE;
+}
+
+.react-flow__controls {
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  box-shadow: 0 2px 6px rgba(22, 36, 29, 0.07);
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background-color: #FFFFFF;
+  border-bottom-color: var(--color-border);
+  color: var(--color-ink);
+}
+
+.react-flow__controls-button:hover {
+  background-color: var(--color-surface-subtle);
+}

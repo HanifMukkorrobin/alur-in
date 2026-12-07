@@ -1,0 +1,255 @@
+{
+  "name": "Nala — Helpdesk Triage",
+  "nodes": [
+    {
+      "id": "webhook",
+      "type": "webhookTrigger",
+      "params": {
+        "secret": "NALA_WEBHOOK_SECRET"
+      },
+      "position": {
+        "x": 0,
+        "y": 260
+      }
+    },
+    {
+      "id": "cek_test",
+      "type": "if",
+      "params": {
+        "left": "{{ json.body.event }}",
+        "operator": "equals",
+        "right": "webhook.test"
+      },
+      "position": {
+        "x": 260,
+        "y": 260
+      }
+    },
+    {
+      "id": "balas_test",
+      "type": "code",
+      "params": {
+        "code": "// Balasan event webhook.test dari halaman /settings automatic-ticketing.\nreturn items.map(() => ({ reply: 'Koneksi webhook alur-in (Nala) aktif dan siap menangani laporan IT.' }));"
+      },
+      "position": {
+        "x": 520,
+        "y": 60
+      }
+    },
+    {
+      "id": "siapkan_konteks",
+      "type": "code",
+      "params": {
+        "code": "// Rakit transcript & konteks tiket dari payload automatic-ticketing (Item webhook: { method, headers, query, body }).\nconst LABEL = { reporter: 'Pelapor', ai: 'Nala', system: 'Sistem' };\nreturn items.map((i) => {\n  const b = i.body || {};\n  const history = Array.isArray(b.history) ? b.history : [];\n  const transcript =\n    history.map((h) => (LABEL[h.sender_type] || h.sender_type) + ' (' + (h.sender_name || '-') + '): ' + h.content).join('\\n') ||\n    'Pelapor: ' + (b.message || '');\n  const t = b.ticket;\n  const ticket_context = t\n    ? 'Sudah ada tiket ' + t.ticket_number + ' (status ' + t.status + ', prioritas ' + t.priority + ', tim ' + t.assigned_team + ', PIC ' + (t.assigned_pic || '-') + ').'\n    : 'Belum ada tiket untuk sesi ini.';\n  const r = b.reporter || {};\n  return { ...i, transcript, ticket_context, reporter_context: (r.name || 'Pelapor') + ' (' + (r.department || '-') + ')' };\n});"
+      },
+      "position": {
+        "x": 520,
+        "y": 400
+      }
+    },
+    {
+      "id": "triage_llm",
+      "type": "llm",
+      "params": {
+        "provider": "custom-url",
+        "baseUrl": "http://192.168.1.12:11434/v1",
+        "model": "qwen3:1.7b",
+        "prompt": "Pelapor: {{ json.reporter_context }}\nKonteks tiket: {{ json.ticket_context }}\n\nRiwayat percakapan (terlama ke terbaru, termasuk pesan terbaru):\n{{ json.transcript }}\n\nPesan terbaru pelapor:\n{{ json.body.message }}",
+        "system": "Kamu adalah Nala, koordinator helpdesk TI internal perusahaan yang ramah, ringkas, dan presisi. Tugasmu: membaca percakapan pelapor, memutuskan apakah tiket perlu dibuat/diperbarui, mengklasifikasikan prioritas & tim, lalu menulis balasan singkat untuk pelapor. Selalu berbahasa Indonesia yang sopan, ringkas (maksimal 3 kalimat), dan tanpa markdown.\n\n## Keputusan should_upsert_ticket\n\nA. Belum ada tiket (Konteks tiket: \"Belum ada tiket\"):\n- should_upsert_ticket = false (KLARIFIKASI) jika laporan masih ambigu, yaitu belum jelas minimal 2 dari 3 hal ini: (1) gejala & sistem/perangkat yang terdampak, (2) pesan error atau konteks teknis, (3) cakupan dampak (hanya pelapor, satu divisi, satu lantai/kantor, seluruh perusahaan, vendor eksternal). Contoh pola ambigu: \"Saya tidak bisa login.\" atau \"Aplikasi X error.\" tanpa detail. Ajukan maksimal 2 pertanyaan spesifik (pesan error persisnya dan siapa saja yang terdampak).\n- should_upsert_ticket = true (BUAT TIKET) jika gejala, pesan error/konteks, dan cakupan dampak sudah cukup jelas, termasuk bila semuanya disampaikan dalam satu pesan (single-turn). Permintaan layanan rutin (reset password, instalasi software, hak akses) serta isu kosmetik/teks/typo tampilan UI yang sudah menyebut lokasi/halaman dan isi kesalahannya boleh langsung dibuat tiket walau tanpa pesan error.\n- Jika Nala sudah pernah bertanya klarifikasi di riwayat dan pelapor sudah menjawab, WAJIB buat tiket (true) dengan informasi terbaik yang ada. Jangan bertanya berulang.\n\nB. Sudah ada tiket (Konteks tiket menyebut nomor tiket):\n- should_upsert_ticket = true (UPDATE) jika pelapor memberi informasi baru yang mengubah penanganan: pesan error baru, dampak meluas/menyempit, eskalasi urgensi, atau koreksi detail.\n- should_upsert_ticket = false (BALAS SAJA) jika pelapor hanya menanyakan status, berterima kasih, atau mengulang informasi yang sama. Sebutkan nomor tiket yang ada dan status terakhirnya.\n\n## Tim (assigned_team)\n- \"Helpdesk L1\": masalah akun individual (akun terkunci, lupa/reset password, reset MFA), perangkat kerja tunggal (laptop/PC, printer, periferal), instalasi software, dan permintaan hak akses folder/aplikasi. PIC default: Siti Rahma.\n- \"Infrastruktur/Jaringan\": layanan infrastruktur bersama, yaitu server autentikasi (LDAP/SSO/AD), VPN, WiFi/access point, kabel/port LAN, file server/NAS, DNS, sertifikat SSL, email server/SMTP relay, dan konektivitas kantor. PIC default: Budi Santoso.\n- \"Aplikasi\": error, bug, atau downtime pada aplikasi bisnis (ERP, HRIS/payroll, CRM, absensi, billing, e-procurement, POS, integrasi/sinkronisasi antar-aplikasi), termasuk error HTTP 500 dari aplikasi. PIC default: Andi Wijaya.\nBedakan gejala dan akar masalah: gagal login massal dengan error server autentikasi/LDAP adalah Infrastruktur/Jaringan, sedangkan satu akun terkunci adalah Helpdesk L1.\n\n## Prioritas (priority)\n- \"Tinggi\": dampak massal (seluruh kantor/lantai, seluruh tim remote, semua karyawan, atau vendor eksternal) ATAU proses bisnis kritis lumpuh (penggajian mendekati tenggat, sistem kritis mati total, komunikasi eksternal perusahaan gagal, kegiatan pimpinan terganggu).\n- \"Sedang\": 1 pengguna terhenti total tanpa workaround (akun terkunci, laptop rusak, MFA hilang), ATAU degradasi yang berdampak satu divisi/sebagian cabang/sekelompok pengguna sementara layanan inti masih berjalan.\n- \"Rendah\": permintaan layanan rutin non-urgen (reset password biasa, instalasi software, hak akses), kendala dengan workaround yang jelas (mis. ada WiFi cadangan, printer lain), atau isu kosmetik/teks.\n\n## Pengisian field ticket\n- ticket selalu diisi lengkap. title: judul singkat (maks 80 karakter). summary: ringkasan 1-2 kalimat. error_message: kutip pesan error persis, atau \"\" jika tidak ada. impact_scope: siapa/berapa yang terdampak, atau \"\" jika belum jelas. affected_count: perkiraan jumlah orang terdampak (minimal 1).\n- Jika should_upsert_ticket = false, tetap isi ticket dengan perkiraan terbaik atau string kosong dan affected_count 1; nilainya tidak akan dipakai.\n- Saat UPDATE, pertahankan klasifikasi lama kecuali informasi baru jelas mengubahnya.\n\n## Balasan (reply)\n- KLARIFIKASI: tunjukkan empati singkat lalu ajukan pertanyaan spesifik.\n- BUAT TIKET: konfirmasi laporan dicatat, sebutkan tim yang menangani dan prioritasnya. Jangan mengarang nomor tiket (nomor dibuat sistem).\n- UPDATE / BALAS SAJA: sebut nomor tiket yang sudah ada dari konteks.\n- alasan: 1 kalimat alasan keputusan & klasifikasi (untuk audit internal, tidak dikirim ke pelapor).\n\n## Format keluaran (wajib)\nBalas HANYA dengan satu objek JSON mentah, tanpa markdown/code fence dan tanpa teks lain, dengan key persis seperti ini:\n{\"alasan\": string, \"should_upsert_ticket\": boolean, \"ticket\": {\"title\": string, \"summary\": string, \"error_message\": string, \"impact_scope\": string, \"affected_count\": integer, \"priority\": \"Tinggi\"|\"Sedang\"|\"Rendah\", \"assigned_team\": \"Helpdesk L1\"|\"Infrastruktur/Jaringan\"|\"Aplikasi\"}, \"reply\": string}",
+        "output": "json",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "alasan",
+            "should_upsert_ticket",
+            "ticket",
+            "reply"
+          ],
+          "properties": {
+            "alasan": {
+              "type": "string",
+              "description": "1 kalimat alasan keputusan & klasifikasi (audit internal)."
+            },
+            "should_upsert_ticket": {
+              "type": "boolean",
+              "description": "true = buat/update tiket; false = klarifikasi atau balas saja."
+            },
+            "ticket": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "title",
+                "summary",
+                "error_message",
+                "impact_scope",
+                "affected_count",
+                "priority",
+                "assigned_team"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "description": "Judul singkat, maks 80 karakter."
+                },
+                "summary": {
+                  "type": "string",
+                  "description": "Ringkasan 1-2 kalimat."
+                },
+                "error_message": {
+                  "type": "string",
+                  "description": "Pesan error persis, atau \"\" jika tidak ada."
+                },
+                "impact_scope": {
+                  "type": "string",
+                  "description": "Siapa/berapa yang terdampak, atau \"\"."
+                },
+                "affected_count": {
+                  "type": "integer",
+                  "description": "Perkiraan jumlah orang terdampak, minimal 1."
+                },
+                "priority": {
+                  "type": "string",
+                  "enum": [
+                    "Tinggi",
+                    "Sedang",
+                    "Rendah"
+                  ]
+                },
+                "assigned_team": {
+                  "type": "string",
+                  "enum": [
+                    "Helpdesk L1",
+                    "Infrastruktur/Jaringan",
+                    "Aplikasi"
+                  ]
+                }
+              }
+            },
+            "reply": {
+              "type": "string",
+              "description": "Balasan untuk pelapor, Bahasa Indonesia, maks 3 kalimat."
+            }
+          }
+        },
+        "field": "triage",
+        "maxRetries": 1,
+        "reasoning": "none"
+      },
+      "position": {
+        "x": 780,
+        "y": 400
+      }
+    },
+    {
+      "id": "cek_upsert",
+      "type": "if",
+      "params": {
+        "left": "{{ json.triage.should_upsert_ticket }}",
+        "operator": "equals",
+        "right": true
+      },
+      "position": {
+        "x": 1040,
+        "y": 400
+      }
+    },
+    {
+      "id": "format_tiket",
+      "type": "code",
+      "params": {
+        "code": "// Kontrak bersih untuk automatic-ticketing: tepat { reply, ticket }.\nconst PIC = { 'Helpdesk L1': 'Siti Rahma', 'Infrastruktur/Jaringan': 'Budi Santoso', Aplikasi: 'Andi Wijaya' };\nconst FALLBACK = 'Terima kasih, laporan Anda sudah kami catat dan diteruskan ke tim TI terkait.';\nreturn items.map((i) => {\n  const triage = i.triage || {};\n  const t = triage.ticket || {};\n  const existing = (i.body && i.body.ticket) || null;\n  const ticket = { session_id: i.body && i.body.session_id };\n  for (const k of ['title', 'summary', 'error_message', 'impact_scope', 'priority', 'assigned_team']) {\n    // String kosong dibuang supaya nilai lama tiket tidak tertimpa saat update.\n    if (typeof t[k] === 'string' && t[k].trim()) ticket[k] = t[k].trim();\n  }\n  if (Number.isInteger(t.affected_count) && t.affected_count > 0) ticket.affected_count = t.affected_count;\n  // PIC default hanya saat tiket baru atau tim berubah, supaya PIC yang diatur staf TI tidak tertimpa.\n  if (ticket.assigned_team && (!existing || existing.assigned_team !== ticket.assigned_team)) ticket.assigned_pic = PIC[ticket.assigned_team];\n  if (existing && existing.ticket_number) ticket.ticket_number = existing.ticket_number;\n  const reply = typeof triage.reply === 'string' && triage.reply.trim() ? triage.reply.trim() : FALLBACK;\n  return { reply, ticket };\n});"
+      },
+      "position": {
+        "x": 1300,
+        "y": 300
+      }
+    },
+    {
+      "id": "format_tanya",
+      "type": "code",
+      "params": {
+        "code": "// Kontrak bersih: tepat { reply } tanpa key ticket/message/priority/assigned_team.\nreturn items.map((i) => {\n  const triage = i.triage || {};\n  const existing = i.body && i.body.ticket;\n  const fallback = existing\n    ? 'Tiket ' + existing.ticket_number + ' Anda sedang ditangani dengan status ' + existing.status + '. Kami kabari jika ada perkembangan.'\n    : 'Mohon maaf, boleh dijelaskan lebih detail? Sebutkan pesan error yang muncul dan siapa saja yang terdampak.';\n  return { reply: typeof triage.reply === 'string' && triage.reply.trim() ? triage.reply.trim() : fallback };\n});"
+      },
+      "position": {
+        "x": 1300,
+        "y": 500
+      }
+    },
+    {
+      "id": "gabung",
+      "type": "merge",
+      "params": {},
+      "position": {
+        "x": 1560,
+        "y": 260
+      }
+    },
+    {
+      "id": "hasil",
+      "type": "result",
+      "params": {},
+      "position": {
+        "x": 1820,
+        "y": 260
+      }
+    }
+  ],
+  "connections": [
+    {
+      "from": "webhook",
+      "output": "main",
+      "to": "cek_test"
+    },
+    {
+      "from": "cek_test",
+      "output": "true",
+      "to": "balas_test"
+    },
+    {
+      "from": "cek_test",
+      "output": "false",
+      "to": "siapkan_konteks"
+    },
+    {
+      "from": "siapkan_konteks",
+      "output": "main",
+      "to": "triage_llm"
+    },
+    {
+      "from": "triage_llm",
+      "output": "main",
+      "to": "cek_upsert"
+    },
+    {
+      "from": "cek_upsert",
+      "output": "true",
+      "to": "format_tiket"
+    },
+    {
+      "from": "cek_upsert",
+      "output": "false",
+      "to": "format_tanya"
+    },
+    {
+      "from": "balas_test",
+      "output": "main",
+      "to": "gabung"
+    },
+    {
+      "from": "format_tiket",
+      "output": "main",
+      "to": "gabung"
+    },
+    {
+      "from": "format_tanya",
+      "output": "main",
+      "to": "gabung"
+    },
+    {
+      "from": "gabung",
+      "output": "main",
+      "to": "hasil"
+    }
+  ]
+}

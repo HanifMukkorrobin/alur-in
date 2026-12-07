@@ -1,0 +1,16 @@
+{
+  "name": "Result di satu cabang",
+  "nodes": [
+    { "id": "mulai", "type": "manualTrigger", "params": {} },
+    { "id": "cek", "type": "if", "params": { "left": "{{ json.score }}", "operator": "gt", "right": 50 } },
+    { "id": "lulus", "type": "code", "params": { "code": "return items.map(i => ({ ...i, hasil: 'lulus' }))" } },
+    { "id": "gagal", "type": "code", "params": { "code": "return items.map(i => ({ ...i, hasil: 'gagal' }))" } },
+    { "id": "hasil", "type": "result", "params": {} }
+  ],
+  "connections": [
+    { "from": "mulai", "output": "main", "to": "cek" },
+    { "from": "cek", "output": "true", "to": "lulus" },
+    { "from": "cek", "output": "false", "to": "gagal" },
+    { "from": "lulus", "output": "main", "to": "hasil" }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "name": "alur-in-editor-svelte",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.2.0",
+    "@fontsource/public-sans": "^5.2.0",
+    "@xyflow/svelte": "^1.0.0",
+    "svelte": "^5.25.0"
+  },
+  "devDependencies": {
+    "@iconify-json/lucide": "^1.2.163",
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.10.0",
+    "svelte-check": "^4.1.5",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}

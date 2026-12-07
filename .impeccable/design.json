@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T07:36:16Z",
+  "title": "Design System: alur-in Editor",
+  "extensions": {
+    "colorMeta": {
+      "pine-950": { "role": "neutral", "displayName": "Pine 950", "canonical": "#142C23", "tonalRamp": ["#142C23", "#1B3B2F", "#265242", "#316653", "#7B8E83", "#B8D4C5", "#D8EAE0", "#FFFFFF"] },
+      "pine-900": { "role": "primary", "displayName": "Pine 900", "canonical": "#1B3B2F", "tonalRamp": ["#142C23", "#1B3B2F", "#265242", "#316653", "#7B8E83", "#B8D4C5", "#D8EAE0", "#FFFFFF"] },
+      "coral": { "role": "primary", "displayName": "Coral Accent", "canonical": "#C84B31", "tonalRamp": ["#7F2312", "#A0311D", "#B03E26", "#C84B31", "#E56850", "#F29381", "#F9C3B9", "#FDF1EE"] },
+      "canvas": { "role": "neutral", "displayName": "Canvas Background", "canonical": "#F4F5F0", "tonalRamp": ["#16241D", "#4A5D52", "#94A3B8", "#C2C8BC", "#D8DCD3", "#FAFAF7", "#F4F5F0", "#FFFFFF"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display & Headers", "purpose": "Workflow titles and major structural headings." },
+      "body": { "displayName": "Body & UI", "purpose": "Standard prose, labels, and form descriptions." },
+      "mono": { "displayName": "Monospace", "purpose": "Expressions, code blocks, endpoints, and metrics." }
+    },
+    "shadows": [
+      { "name": "node-resting", "value": "0 1px 3px rgba(22, 36, 29, 0.06)", "purpose": "Default card and node elevation." },
+      { "name": "node-selected", "value": "0 4px 12px rgba(27, 59, 47, 0.14)", "purpose": "Active focused node highlight." }
+    ],
+    "motion": [
+      { "name": "standard", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Standard snappy transition for edges and panels." }
+    ],
+    "breakpoints": [
+      { "name": "lg", "value": "1024px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action button for running workflows.",
+      "html": "<button class=\"ds-btn-primary\">Jalankan</button>",
+      "css": ".ds-btn-primary { background: #C84B31; color: #FFFFFF; padding: 6px 12px; font-weight: 600; border: none; border-radius: 5px; font-size: 13px; cursor: pointer; transition: background 0.2s ease; } .ds-btn-primary:hover { background: #B03E26; }"
+    },
+    {
+      "name": "Workflow Node Card",
+      "kind": "card",
+      "refersTo": "node-card",
+      "description": "Node card representation inside the React Flow canvas.",
+      "html": "<div class=\"ds-node\"><div class=\"ds-header\">Manual Trigger</div><div class=\"ds-body\"><span class=\"ds-id\">mulai</span><p class=\"ds-desc\">Input dari tombol Jalankan</p></div></div>",
+      "css": ".ds-node { background: #FFFFFF; border: 1px solid #C2C8BC; border-radius: 6px; min-width: 216px; box-shadow: 0 1px 3px rgba(22, 36, 29, 0.06); font-family: 'Public Sans', sans-serif; } .ds-header { background: #FEF3C7; color: #92400E; border-bottom: 1px solid #FDE68A; padding: 6px 10px; font-size: 11px; font-weight: 600; border-top-left-radius: 5px; border-top-right-radius: 5px; } .ds-body { padding: 10px 12px; } .ds-id { font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 600; color: #16241D; } .ds-desc { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #4A5D52; margin: 4px 0 0 0; }"
+    },
+    {
+      "name": "Parameter Input Field",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Form input for node parameter configuration.",
+      "html": "<label class=\"ds-label\">URL<input class=\"ds-input\" value=\"https://api.example.com\"/></label>",
+      "css": ".ds-label { font-size: 12px; font-weight: 600; color: #16241D; font-family: 'Public Sans', sans-serif; display: block; } .ds-input { margin-top: 4px; width: 100%; background: #FAFAF7; border: 1px solid #C2C8BC; border-radius: 5px; padding: 6px 10px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #16241D; outline: none; box-sizing: border-box; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Editorial Sanctuary",
+    "overview": "The alur-in Editor combines high-density operational clarity with a tactile, paper-like workshop aesthetic. Built around deep forest pines, warm canvas backdrops, and decisive terracotta action accents, the interface treats workflow orchestration as a precise, calm editorial craft.",
+    "keyCharacteristics": [
+      "Deep pine sidebars paired with crisp white card surfaces and dark slate typography.",
+      "Monospace integration for all code snippets, endpoint paths, and execution metrics.",
+      "Color-coded node tones and edge states mirroring backend execution snapshots."
+    ],
+    "rules": [
+      { "name": "The Tone Badge Rule", "body": "Every node type carries an assigned botanical/functional tone with distinct header and badge styling.", "section": "colors" },
+      { "name": "The Monospace Expression Rule", "body": "All expressions, endpoints, and code blocks strictly render in JetBrains Mono.", "section": "typography" },
+      { "name": "The Flat-At-Rest Rule", "body": "Nodes and panels remain flat and border-defined at rest, elevating only upon selection.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do use JetBrains Mono for all parameters containing expressions or JSON payloads.",
+      "Do preserve immediate blur-commit behavior on text and JSON input fields.",
+      "Do maintain the 3-column layout rhythm across desktop viewports."
+    ],
+    "donts": [
+      "Don't introduce heavy component kits or gradients that clash with the editorial canvas aesthetic.",
+      "Don't render un-prefixed class names in custom components.",
+      "Don't bypass the Zod schema validation contract when updating node parameters."
+    ]
+  }
+}

@@ -1,0 +1,61 @@
+[project]
+name = "alur-in-engine"
+version = "0.1.0"
+description = "Engine workflow DAG terinspirasi n8n berbasis Python FastAPI & Pydantic v2"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=0.45.0",
+    "croniter>=6.0.0",
+    "fastapi>=0.115.0",
+    "httpx>=0.28.0",
+    "jsonschema>=4.23.0",
+    "openai>=1.60.0",
+    "pydantic>=2.10.0",
+    "python-dotenv>=1.0.0",
+    "quickjs-ng>=0.18.0",
+    "uvicorn[standard]>=0.32.0",
+    "watchfiles>=1.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.14.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "ruff>=0.9.0",
+]
+
+[project.scripts]
+alur-engine = "alur_engine.main:run"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/alur_engine"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+mypy_path = "src"
+packages = ["alur_engine"]
+
+[[tool.mypy.overrides]]
+module = ["croniter", "jsonschema", "jsonschema.*"]
+ignore_missing_imports = true

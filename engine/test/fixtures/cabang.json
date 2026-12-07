@@ -1,0 +1,17 @@
+{
+  "name": "Cabang if + merge",
+  "nodes": [
+    { "id": "mulai", "type": "manualTrigger", "params": {} },
+    { "id": "cek", "type": "if", "params": { "left": "{{ json.score }}", "operator": "gt", "right": 50 } },
+    { "id": "tandai-lulus", "type": "code", "params": { "code": "return items.map(i => ({ ...i, hasil: 'lulus' }))" } },
+    { "id": "tandai-gagal", "type": "code", "params": { "code": "return items.map(i => ({ ...i, hasil: 'gagal' }))" } },
+    { "id": "gabung", "type": "merge", "params": {} }
+  ],
+  "connections": [
+    { "from": "mulai", "output": "main", "to": "cek" },
+    { "from": "cek", "output": "true", "to": "tandai-lulus" },
+    { "from": "cek", "output": "false", "to": "tandai-gagal" },
+    { "from": "tandai-lulus", "output": "main", "to": "gabung" },
+    { "from": "tandai-gagal", "output": "main", "to": "gabung" }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "HTTP perkaya Item",
+  "nodes": [
+    { "id": "mulai", "type": "manualTrigger", "params": {} },
+    { "id": "artikel", "type": "httpRequest", "params": { "url": "{{ json.baseUrl }}/articles", "field": "artikel" } },
+    { "id": "cari", "type": "httpRequest", "params": { "url": "{{ json.baseUrl }}/echo-query", "query": { "q": "{{ json.q }}", "n": 2, "kosong": null }, "field": "cari" } }
+  ],
+  "connections": [
+    { "from": "mulai", "output": "main", "to": "artikel" },
+    { "from": "artikel", "output": "main", "to": "cari" }
+  ]
+}

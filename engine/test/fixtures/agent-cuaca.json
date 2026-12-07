@@ -1,0 +1,26 @@
+{
+  "name": "Agent dengan tool HTTP",
+  "nodes": [
+    { "id": "mulai", "type": "manualTrigger", "params": {} },
+    {
+      "id": "tanya",
+      "type": "agent",
+      "params": {
+        "provider": "mock",
+        "model": "agent:cuaca",
+        "prompt": "Bagaimana cuaca di {{ json.kota }}?",
+        "field": "jawaban",
+        "tools": [
+          {
+            "name": "cuaca",
+            "description": "Cuaca terkini sebuah kota",
+            "inputSchema": { "type": "object", "properties": { "kota": { "type": "string" } }, "required": ["kota"] },
+            "method": "GET",
+            "url": "{{ json.baseUrl }}/cuaca"
+          }
+        ]
+      }
+    }
+  ],
+  "connections": [{ "from": "mulai", "output": "main", "to": "tanya" }]
+}

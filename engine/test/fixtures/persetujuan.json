@@ -1,0 +1,19 @@
+{
+  "name": "Persetujuan per item",
+  "nodes": [
+    { "id": "mulai", "type": "manualTrigger", "params": { "fields": [{ "name": "judul", "label": "Judul", "kind": "text" }] } },
+    { "id": "tinjau", "type": "approval", "params": { "message": "Terbitkan {{ json.judul }}?" } },
+    { "id": "terbit", "type": "code", "params": { "code": "return items.map(i => ({ ...i, status: 'terbit' }))" } },
+    { "id": "arsip", "type": "code", "params": { "code": "return items.map(i => ({ ...i, status: 'arsip' }))" } },
+    { "id": "gabung", "type": "merge", "params": {} },
+    { "id": "hasil", "type": "result", "params": {} }
+  ],
+  "connections": [
+    { "from": "mulai", "output": "main", "to": "tinjau" },
+    { "from": "tinjau", "output": "approved", "to": "terbit" },
+    { "from": "tinjau", "output": "rejected", "to": "arsip" },
+    { "from": "terbit", "output": "main", "to": "gabung" },
+    { "from": "arsip", "output": "main", "to": "gabung" },
+    { "from": "gabung", "output": "main", "to": "hasil" }
+  ]
+}
