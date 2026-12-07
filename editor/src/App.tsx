@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import {
   addEdge,
-  Background,
-  BackgroundVariant,
   Controls,
   ReactFlow,
   ReactFlowProvider,
@@ -27,7 +25,10 @@ import {
   type ValidationError,
   type Workflow,
 } from './catalog.ts';
+import { AlurEdge } from './AlurEdge.tsx';
 import { AlurNode, CanvasViewContext, type FlowNode } from './AlurNode.tsx';
+import { GuideDialog } from './Guide.tsx';
+import { KnowledgeDialog } from './KnowledgeDialog.tsx';
 import { Sidebar } from './Sidebar.tsx';
 import { Panel } from './Panel.tsx';
 import { applyExecutionEvent, createExecutionSocket, type ExecutionEvent, type ExecutionSocket } from './ws.ts';
@@ -44,6 +45,7 @@ function fromWorkflow(wf: Workflow): { nodes: FlowNode[]; edges: Edge[] } {
     })),
     edges: wf.connections.map((c, i) => ({
       id: `e${i}-${c.from}-${c.output}-${c.to}`,
+      type: 'alur',
       source: c.from,
       sourceHandle: c.output,
       target: c.to,
@@ -65,15 +67,16 @@ function toWorkflow(name: string, nodes: FlowNode[], edges: Edge[]): Workflow {
 }
 
 const nodeTypes = { alur: AlurNode };
+const edgeTypes = { alur: AlurEdge };
 
 const execMessage = (e: Execution) =>
   e.status === 'running'
-    ? 'Menjalankan…'
+    ? 'Alur sedang berjalan…'
     : e.status === 'success'
-      ? 'Execution sukses'
+      ? 'Alur selesai dijalankan dengan sukses'
       : e.status === 'waiting'
-        ? 'Execution menunggu approval'
-        : `Execution gagal: ${e.error}`;
+        ? 'Alur berhenti sebentar menunggu persetujuan Anda'
+        : `Alur terhenti karena kendala: ${e.error}`;
 
 const toSummary = (e: Execution): ExecutionSummary => ({
   id: e.id,
@@ -137,6 +140,8 @@ function EditorShell() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [leftDrawer, setLeftDrawer] = useState(false);
   const [rightDrawer, setRightDrawer] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const initializedRef = useRef(false);
 
   // Gagal memuat (mis. engine mati) jangan ditampilkan sebagai daftar kosong.
@@ -326,9 +331,29 @@ function EditorShell() {
   useEffect(() => {
     if (!workflowId || !nodesInitialized || fittedRef.current === workflowId) return;
     fittedRef.current = workflowId;
-    const raf = requestAnimationFrame(() => void fitView({ padding: 0.16, maxZoom: 1 }));
-    return () => cancelAnimationFrame(raf);
-  }, [workflowId, nodesInitialized, fitView]);
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const xs = nodes.map((n) => n.position.x);
+        const spanX = xs.length ? Math.max(...xs) - Math.min(...xs) : 0;
+        const triggerNode = nodes.find((n) => CATALOG[n.data.type].trigger) ?? nodes[0];
+        if (spanX > 950 && triggerNode) {
+          const isMobile = window.innerWidth < 640;
+          void setCenter(
+            triggerNode.position.x + (isMobile ? 155 : 350),
+            triggerNode.position.y + 40,
+            { zoom: isMobile ? 0.68 : 0.78, duration: 0 },
+          );
+        } else {
+          void fitView({ padding: 0.2, maxZoom: 1 });
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [workflowId, nodesInitialized, fitView, setCenter, nodes]);
 
   const currentSerialized = useMemo(() => {
     if (dragging) return lastSerializedRef.current;
@@ -550,17 +575,24 @@ function EditorShell() {
     let n = 1;
     while (nodes.some((x) => x.id === `${type}-${n}`)) n++;
     const id = `${type}-${n}`;
+    const lastNode = nodes[nodes.length - 1];
+    const nextPos = lastNode
+      ? { x: Math.round(lastNode.position.x + 280), y: Math.round(lastNode.position.y) }
+      : { x: 140, y: 200 };
     setNodes((ns) => [
       ...ns.map((x) => ({ ...x, selected: false })),
       {
         id,
         type: 'alur',
-        position: { x: 140 + ns.length * 36, y: 240 + ns.length * 28 },
+        position: nextPos,
         data: { type, params: structuredClone(CATALOG[type].defaults) },
         selected: true,
       },
     ]);
     setSelectedId(id);
+    requestAnimationFrame(() => {
+      void setCenter(nextPos.x + 120, nextPos.y + 60, { zoom: 1, duration: 240 });
+    });
   };
 
   const focusNode = useCallback(
@@ -569,20 +601,22 @@ function EditorShell() {
       setSelectedId(id);
       const target = getNode(id);
       if (target) {
-        void setCenter(target.position.x + 110, target.position.y + 45, { zoom: 1, duration: 220 });
+        void setCenter(target.position.x + 120, target.position.y + 60, { zoom: 1, duration: 240 });
       }
     },
     [getNode, setCenter, setNodes],
   );
 
   const onConnect: OnConnect = useCallback(
-    (c) => setEdges((es) => addEdge({ ...c, id: `e-${crypto.randomUUID()}` }, es)),
+    (c) => setEdges((es) => addEdge({ ...c, type: 'alur', id: `e-${crypto.randomUUID()}` }, es)),
     [setEdges],
   );
 
+  const stepIndexMap = useMemo(() => new Map(nodes.map((n, i) => [n.id, i + 1])), [nodes]);
+
   const view = useMemo(
-    () => ({ exec, errorNodes: new Set(errors.flatMap((e) => (e.node ? [e.node] : []))), workflowId }),
-    [exec, errors, workflowId],
+    () => ({ exec, errorNodes: new Set(errors.flatMap((e) => (e.node ? [e.node] : []))), workflowId, stepIndexMap }),
+    [exec, errors, workflowId, stepIndexMap],
   );
 
   const currentCanvasShape = useMemo(
@@ -593,27 +627,27 @@ function EditorShell() {
 
   const errorEdges = new Set(errors.flatMap((e) => (e.edgeId ? [e.edgeId] : [])));
   const shownEdges = edges.map((e) => {
-    if (errorEdges.has(e.id)) return { ...e, className: 'has-error', animated: true };
+    if (errorEdges.has(e.id)) return { ...e, type: 'alur', className: 'has-error', animated: true, data: { ...e.data, running: false } };
     if (exec) {
       const srcRun = exec.nodes[e.source];
       const tgtRun = exec.nodes[e.target];
       const handle = e.sourceHandle ?? 'main';
       const outItems = srcRun?.output?.[handle] ?? [];
-      // Node sumber belum tercatat (gagal/waiting/belum jalan): gaya default, bukan skipped.
       if (srcRun?.status === 'skipped' || (srcRun?.status === 'success' && outItems.length === 0)) {
-        return { ...e, className: 'edge-skipped', animated: false };
+        return { ...e, type: 'alur', className: 'edge-skipped', animated: false, data: { ...e.data, running: false } };
       }
       if (srcRun?.status === 'success' && tgtRun?.status === 'running') {
-        return { ...e, className: 'edge-running', animated: true };
+        return { ...e, type: 'alur', className: 'edge-running', animated: true, data: { ...e.data, running: true } };
       }
       if (srcRun?.status === 'success') {
-        return { ...e, className: 'edge-active', animated: false };
+        return { ...e, type: 'alur', className: 'edge-active', animated: false, data: { ...e.data, running: false } };
       }
     }
-    return e;
+    return { ...e, type: 'alur', data: { ...e.data, running: false } };
   });
 
   const runningNodeId = exec?.status === 'running' ? Object.keys(exec.nodes).find((nid) => exec.nodes[nid].status === 'running') : undefined;
+  const waitingNodeId = exec ? findWaitingApprovalNode(exec) : undefined;
   const isRunning = busy || exec?.status === 'running';
   const selected = nodes.find((n) => n.id === selectedId) ?? null;
   const showStatusStrip = errors.length > 0 || Boolean(message) || Boolean(exec);
@@ -627,7 +661,7 @@ function EditorShell() {
               setLeftDrawer(false);
               setRightDrawer(false);
             }}
-            className="fixed inset-0 z-20 bg-pine-950/35 lg:hidden"
+            className="fixed inset-0 z-20 bg-pine-950/40 backdrop-blur-[1px] transition-opacity lg:hidden"
           />
         )}
 
@@ -645,51 +679,121 @@ function EditorShell() {
           onOpenExecution={openExecution}
           onDeleteExecution={deleteExecution}
           onClearExecutions={clearExecutions}
-          knowledgeCount={collections.length}
-          onKnowledgeChanged={() => void refreshCollections()}
         />
 
         <main className="flex min-w-0 flex-1 flex-col">
           {workflowId ? (
             <>
-              <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-2.5 sm:gap-3 sm:px-4">
+              <header className="flex h-[60px] shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 sm:gap-3 sm:px-5">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setLeftDrawer(true)}
                     aria-label="Buka daftar Workflow"
-                    className="rounded-[5px] border border-border-strong p-1.5 text-ink hover:bg-canvas lg:hidden"
+                    className="rounded-[8px] border border-border-strong p-1.5 text-ink hover:bg-canvas lg:hidden"
                   >
                     <Icon icon="lucide:panel-left" className="size-4" />
                   </button>
 
                   <input
-                    className="min-w-0 max-w-[240px] flex-1 rounded-[5px] border border-border bg-surface-subtle px-2.5 py-1 text-[14px] font-semibold text-ink focus:border-pine-800 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-pine-800/30"
+                    className="min-w-[140px] max-w-[260px] flex-1 rounded-[8px] border border-border bg-surface-subtle px-3 py-1.5 text-[14px] font-bold text-ink transition-all focus:border-transit focus:bg-surface focus:outline-none focus:ring-2 focus:ring-transit/25 sm:min-w-[215px]"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     aria-label="Nama workflow"
                   />
 
-                  <span className="hidden rounded border border-border bg-canvas px-2 py-0.5 font-mono text-[11px] text-ink-muted sm:inline-block">
-                    {workflowId}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (waitingNodeId) focusNode(waitingNodeId);
+                      else if (errors[0]?.node) focusNode(errors[0].node);
+                      else setRightDrawer(true);
+                    }}
+                    className={`hidden shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors xl:inline-flex ${
+                      errors.length > 0
+                        ? 'border-fail/35 bg-[#FEF2F2] text-fail'
+                        : exec?.status === 'running'
+                          ? 'border-[#BAE6FD] bg-[#E0F2FE] text-[#0369A1]'
+                          : exec?.status === 'waiting'
+                            ? 'border-[#99F6E4] bg-[#CCFBF1] text-[#0F766E]'
+                            : exec?.status === 'success'
+                              ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#15803D]'
+                              : exec?.status === 'failed'
+                                ? 'border-[#FECACA] bg-[#FEE2E2] text-[#B91C1C]'
+                                : dirty
+                                  ? 'border-[#FDE68A] bg-[#FEF3C7] text-[#92400E]'
+                                  : 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                    }`}
+                  >
+                    <span
+                      className={`size-2 rounded-full ${
+                        errors.length > 0 || exec?.status === 'failed'
+                          ? 'bg-fail'
+                          : exec?.status === 'running'
+                            ? 'bg-transit'
+                            : exec?.status === 'waiting'
+                              ? 'bg-[#0F766E]'
+                              : dirty
+                                ? 'bg-[#D97706]'
+                                : 'bg-[#16A34A]'
+                      }`}
+                    />
+                    <span>
+                      {errors.length > 0
+                        ? `${errors.length} Error`
+                        : exec?.status === 'running'
+                          ? 'Berjalan…'
+                          : exec?.status === 'waiting'
+                            ? 'Persetujuan'
+                            : exec?.status === 'success'
+                              ? `Selesai (${exec.output.length})`
+                              : exec?.status === 'failed'
+                                ? 'Terhenti'
+                                : dirty
+                                  ? 'Belum Disimpan'
+                                  : 'Siap'}
+                    </span>
+                  </button>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setKnowledgeOpen(true)}
+                    aria-haspopup="dialog"
+                    title="Kelola Dokumen Knowledge"
+                    className="hidden items-center gap-1.5 rounded-full border border-border-strong bg-surface px-2.5 py-1.5 text-[12px] font-bold text-ink transition-all hover:border-transit hover:text-transit active:scale-[0.98] md:inline-flex"
+                  >
+                    <Icon icon="lucide:database" className="size-3.5 text-[#047857]" />
+                    <span>Knowledge</span>
+                    <span className="rounded-full bg-surface-subtle px-1.5 font-mono text-[10px] text-ink-muted">{collections.length}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setGuideOpen(true)}
+                    aria-haspopup="dialog"
+                    title="Panduan Penggunaan"
+                    className="hidden items-center gap-1.5 rounded-full border border-border-strong bg-surface px-2.5 py-1.5 text-[12px] font-bold text-ink transition-all hover:border-transit hover:text-transit active:scale-[0.98] sm:inline-flex"
+                  >
+                    <Icon icon="lucide:book-open" className="size-3.5 text-transit" />
+                    <span>Panduan</span>
+                  </button>
+
                   {confirmDelete ? (
-                    <div className="flex items-center gap-1 rounded-[5px] border border-fail/35 bg-[#FEF2F2] px-1.5 py-1">
+                    <div className="animate-panel-enter flex items-center gap-1.5 rounded-full border border-fail/35 bg-[#FEF2F2] px-2.5 py-1">
                       <button
                         type="button"
                         onClick={remove}
                         disabled={busy}
-                        className="rounded bg-fail px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#B91C1C]"
+                        className="rounded-full bg-fail px-2.5 py-0.5 text-[11px] font-bold text-white hover:bg-[#B91C1C]"
                       >
                         Yakin hapus?
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDelete(false)}
-                        className="rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-muted hover:text-ink"
+                        className="rounded-full px-2 py-0.5 text-[11px] font-semibold text-ink-muted hover:text-ink"
                       >
                         Batal
                       </button>
@@ -700,10 +804,10 @@ function EditorShell() {
                       onClick={() => setConfirmDelete(true)}
                       disabled={busy}
                       aria-label="Hapus"
-                      className="inline-flex items-center gap-1.5 rounded-[5px] border border-border-strong bg-surface px-2 py-1.5 text-[13px] font-medium text-ink transition-colors hover:border-fail/50 hover:text-fail sm:px-2.5"
+                      title="Hapus alur ini"
+                      className="inline-flex items-center justify-center rounded-full border border-border-strong bg-surface p-2 text-ink-muted transition-all hover:border-fail/50 hover:text-fail active:scale-[0.98]"
                     >
                       <Icon icon="lucide:trash" className="size-3.5" />
-                      <span className="hidden sm:inline">Hapus</span>
                     </button>
                   )}
 
@@ -712,11 +816,11 @@ function EditorShell() {
                     onClick={save}
                     disabled={busy}
                     aria-label={dirty ? 'Simpan (ada perubahan)' : 'Simpan'}
-                    className="inline-flex items-center gap-1.5 rounded-[5px] border border-border-strong bg-surface px-2.5 py-1.5 text-[13px] font-semibold text-ink transition-colors hover:border-pine-800 hover:bg-surface-subtle disabled:opacity-50 sm:px-3"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3 py-1.5 text-[13px] font-bold text-ink transition-all hover:border-transit hover:text-transit active:scale-[0.98] disabled:opacity-50 sm:px-3.5"
                   >
                     <Icon icon="lucide:save" className="size-3.5" />
                     <span className="hidden sm:inline">Simpan</span>
-                    {dirty && <span className="size-1.5 rounded-full bg-coral" />}
+                    {dirty && <span className="size-2 rounded-full bg-[#D97706]" />}
                   </button>
 
                   <button
@@ -724,7 +828,7 @@ function EditorShell() {
                     type="button"
                     onClick={run}
                     disabled={isRunning}
-                    className="inline-flex items-center gap-1.5 rounded-[5px] bg-coral px-3 py-1.5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-coral-hover disabled:opacity-60 sm:px-3.5"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-transit px-3.5 py-1.5 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(2,132,199,0.28)] transition-all hover:bg-transit-hover active:scale-[0.98] disabled:opacity-60 sm:px-4"
                   >
                     <Icon icon={isRunning ? 'lucide:loader-circle' : 'lucide:play'} className={`size-3.5 ${isRunning ? 'animate-spin' : ''}`} />
                     {isRunning ? 'Menjalankan…' : 'Jalankan'}
@@ -734,7 +838,7 @@ function EditorShell() {
                     type="button"
                     onClick={() => setRightDrawer(true)}
                     aria-label="Buka panel inspektor"
-                    className="rounded-[5px] border border-border-strong p-1.5 text-ink hover:bg-canvas lg:hidden"
+                    className="rounded-[8px] border border-border-strong p-1.5 text-ink hover:bg-canvas lg:hidden"
                   >
                     <Icon icon="lucide:panel-right" className="size-4" />
                   </button>
@@ -742,37 +846,58 @@ function EditorShell() {
               </header>
 
               {showStatusStrip && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-3 py-1.5 text-[12px] transition-opacity duration-200 ease-out sm:px-4">
+                <div className="animate-panel-enter flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-3 py-2 text-[12px] sm:px-5">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
                     {errors.length > 0 && (
-                      <span className="inline-flex items-center gap-1.5 rounded border border-fail/35 bg-[#FEF2F2] px-2 py-0.5 font-medium text-fail">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-fail/35 bg-[#FEF2F2] px-3 py-0.5 font-bold text-fail">
                         <Icon icon="lucide:circle-exclamation-point" className="size-3.5 shrink-0" />
-                        <span>Tidak valid: {errors.length} error</span>
+                        <span>{errors.length} bagian perlu diperbaiki</span>
                       </span>
                     )}
                     {execShapeMismatch && (
-                      <span className="inline-flex items-center gap-1.5 rounded border border-[#FDE68A] bg-[#FEF3C7] px-2 py-0.5 font-medium text-[#92400E]">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FDE68A] bg-[#FEF3C7] px-3 py-0.5 font-bold text-[#92400E]">
                         <Icon icon="lucide:triangle-alert" className="size-3.5 shrink-0" />
-                        <span>Execution memakai versi Workflow berbeda</span>
+                        <span>Hasil ini memakai versi alur sebelumnya</span>
                       </span>
                     )}
                     {exec && (
                       <span
-                        className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums transition-colors duration-200 ease-out ${
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-bold tabular-nums transition-colors duration-200 ${
                           exec.status === 'running'
-                            ? 'border-[#FED7AA] bg-[#FFEDD5] text-[#9A3412]'
+                            ? 'border-[#BAE6FD] bg-[#E0F2FE] text-[#0369A1]'
                             : exec.status === 'success'
-                              ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#166534]'
+                              ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#15803D]'
                               : exec.status === 'failed'
-                                ? 'border-[#FECACA] bg-[#FEE2E2] text-[#991B1B]'
+                                ? 'border-[#FECACA] bg-[#FEE2E2] text-[#B91C1C]'
                                 : exec.status === 'waiting'
-                                  ? 'border-[#99F6E4] bg-[#CCFBF1] text-[#115E59]'
+                                  ? 'border-[#99F6E4] bg-[#CCFBF1] text-[#0F766E]'
                                   : 'border-border bg-canvas text-ink-muted'
                         }`}
                       >
-                        {exec.status === 'running' && <Icon icon="lucide:loader-circle" className="size-3 animate-spin" />}
-                        Execution: {exec.status}
-                        {runningNodeId ? ` (${runningNodeId})` : ` · ${exec.output.length} item`}
+                        {exec.status === 'running' && (
+                          <>
+                            <Icon icon="lucide:loader-circle" className="size-3 animate-spin" />
+                            <span>Berjalan{runningNodeId ? ` · langkah ${runningNodeId}` : '…'}</span>
+                          </>
+                        )}
+                        {exec.status === 'success' && (
+                          <>
+                            <Icon icon="lucide:circle-check" className="size-3" />
+                            <span>Selesai · {exec.output.length} hasil</span>
+                          </>
+                        )}
+                        {exec.status === 'failed' && (
+                          <>
+                            <Icon icon="lucide:circle-x" className="size-3" />
+                            <span>Gagal</span>
+                          </>
+                        )}
+                        {exec.status === 'waiting' && (
+                          <>
+                            <Icon icon="lucide:user-check" className="size-3" />
+                            <span>Menunggu Persetujuan</span>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -780,11 +905,21 @@ function EditorShell() {
                             if (errors.length === 0) setMessage('');
                           }}
                           aria-label="Tutup overlay Execution"
-                          className="ml-0.5 rounded p-0.5 hover:bg-black/10"
+                          className="ml-0.5 rounded-full p-0.5 hover:bg-black/10"
                         >
                           <Icon icon="lucide:x" className="size-3" />
                         </button>
                       </span>
+                    )}
+                    {waitingNodeId && (
+                      <button
+                        type="button"
+                        onClick={() => focusNode(waitingNodeId)}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#0F766E] px-3 py-0.5 text-[11px] font-bold text-white transition-all hover:bg-[#115E59] active:scale-[0.97]"
+                      >
+                        Putuskan Sekarang
+                        <Icon icon="lucide:arrow-right" className="size-3" />
+                      </button>
                     )}
                     {message && errors.length === 0 && <span className="truncate font-medium text-ink-muted">{message}</span>}
                   </div>
@@ -796,6 +931,7 @@ function EditorShell() {
                   nodes={nodes}
                   edges={shownEdges}
                   nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
                   onNodesChange={onNodesChange}
                   onEdgesChange={onEdgesChange}
                   onConnect={onConnect}
@@ -803,51 +939,72 @@ function EditorShell() {
                   onNodeDragStop={() => setDragging(false)}
                   onSelectionChange={({ nodes: sel }) => setSelectedId(sel.length === 1 ? sel[0].id : null)}
                   forceColorMode="light"
-                  minZoom={0.25}
+                  minZoom={0.2}
                   fitView
+                  fitViewOptions={{ padding: 0.2, minZoom: 0.65, maxZoom: 1 }}
                 >
-                  <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#C8CEC3" />
                   <Controls showInteractive={false} />
                 </ReactFlow>
 
-                <div className="pointer-events-none absolute bottom-3 left-14 hidden items-center gap-3 rounded-[5px] border border-border bg-surface/95 px-3 py-1.5 font-mono text-[11px] text-ink-muted shadow-xs sm:flex">
-                  <span className="tabular-nums">
-                    {nodes.length} Node · {edges.length} Connection
+                {nodes.length <= 1 && (
+                  <div className="animate-panel-enter pointer-events-none absolute inset-x-0 top-4 z-10 flex justify-center px-4">
+                    <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-full border border-[#BAE6FD] bg-surface/95 px-4 py-2 text-[12px] shadow-sm">
+                      <Icon icon="lucide:sparkles" className="size-4 text-transit" />
+                      <span className="font-semibold text-ink">
+                        Tips: Tambah langkah dari menu kiri, tarik garis dari titik kanan kartu ke kartu berikutnya, lalu klik <b>Jalankan</b>.
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="absolute bottom-3 left-14 z-10 flex items-center gap-2 rounded-full border border-border bg-surface/95 px-3 py-1.5 text-[11px] font-semibold text-ink-muted shadow-sm sm:gap-2.5 sm:px-3.5">
+                  <span className="font-mono tabular-nums">
+                    {nodes.length} Langkah<span className="hidden sm:inline"> · {edges.length} Jalur</span>
                   </span>
                   {exec && (
-                    <span className="flex items-center gap-2.5 border-l border-border pl-3">
+                    <span className="hidden items-center gap-2.5 border-l border-border pl-2.5 sm:flex">
                       <span className="inline-flex items-center gap-1 text-ok">
-                        <span className="inline-block h-0.5 w-3 bg-ok" /> Aktif
+                        <span className="inline-block h-0.5 w-3 rounded bg-[#16A34A]" /> Dilewati Data
                       </span>
-                      <span className="inline-flex items-center gap-1 text-[#475569]">
-                        <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-[#475569]" /> Skipped
+                      <span className="inline-flex items-center gap-1 text-[#64748B]">
+                        <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-[#94A3B8]" /> Tidak Terpakai
                       </span>
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => void fitView({ padding: 0.16, minZoom: 0.2, maxZoom: 1, duration: 260 })}
+                    className="inline-flex items-center gap-1 border-l border-border pl-2 font-bold text-transit transition-colors hover:text-transit-hover sm:pl-2.5"
+                  >
+                    <Icon icon="lucide:maximize-2" className="size-3" />
+                    <span>Paskan Layar</span>
+                  </button>
                 </div>
               </div>
             </>
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-              <header className="absolute inset-x-0 top-0 flex h-14 items-center justify-between border-b border-border bg-surface px-4 lg:hidden">
+              <header className="absolute inset-x-0 top-0 flex h-[60px] items-center justify-between border-b border-border bg-surface px-4 lg:hidden">
                 <button
                   type="button"
                   onClick={() => setLeftDrawer(true)}
                   aria-label="Buka daftar Workflow"
-                  className="inline-flex items-center gap-1.5 rounded-[5px] border border-border-strong px-2.5 py-1 text-[13px] font-medium text-ink"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border-strong px-3 py-1 text-[13px] font-bold text-ink"
                 >
                   <Icon icon="lucide:panel-left" className="size-4" />
-                  Workflow
+                  Daftar Alur
                 </button>
               </header>
-              <div className="max-w-sm rounded-[8px] border border-border bg-surface p-6 shadow-xs">
-                <Icon icon="lucide:workflow" className="mx-auto size-8 text-pine-900" />
-                <h1 className="mt-3 text-[16px] font-bold text-ink">Belum ada Workflow aktif</h1>
-                <p className="mt-1 text-[13px] text-ink-muted">
-                  Pilih Workflow di sidebar kiri, atau buat Workflow baru untuk mulai merakit Node dan menguji Execution.
+              <div className="animate-panel-enter max-w-md rounded-[16px] border border-border bg-surface p-7 shadow-sm">
+                <span className="mx-auto flex size-12 items-center justify-center rounded-[14px] bg-transit-soft text-transit">
+                  <Icon icon="lucide:route" className="size-6" />
+                </span>
+                <h1 className="mt-4 text-[18px] font-extrabold text-ink">Selamat Datang di alur-in</h1>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-ink-muted">
+                  Pilih salah satu alur kerja di sebelah kiri, atau klik <b className="text-ink">Buat Baru</b> untuk menyusun langkah otomatis Anda langkah demi langkah.
                 </p>
                 {message && (
-                  <p role="status" className="mt-3 text-[13px] font-medium text-ink">
+                  <p role="status" className="mt-3 rounded-[8px] bg-surface-subtle px-3 py-2 text-[12px] font-semibold text-ink">
                     {message}
                   </p>
                 )}
@@ -879,6 +1036,8 @@ function EditorShell() {
             onDeleteExecution={deleteExecution}
           />
         )}
+        <KnowledgeDialog open={knowledgeOpen} onClose={() => setKnowledgeOpen(false)} onChanged={() => void refreshCollections()} />
+        <GuideDialog open={guideOpen} onClose={() => setGuideOpen(false)} />
       </div>
     </CanvasViewContext.Provider>
   );

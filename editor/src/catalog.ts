@@ -114,73 +114,93 @@ export type NodeTone = 'trigger' | 'http' | 'if' | 'merge' | 'code' | 'llm' | 'a
 export const CATEGORIES = ['Input', 'Langkah', 'Kontrol'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
+export const CATEGORY_META: Record<Category, { title: string; subtitle: string }> = {
+  Input: { title: 'Mulai Dari Mana', subtitle: 'Pemicu awal jalannya alur' },
+  Langkah: { title: 'Proses & AI', subtitle: 'Olah data, panggil API, atau tanya AI' },
+  Kontrol: { title: 'Cabang & Hasil', subtitle: 'Atur rute, persetujuan, dan hasil akhir' },
+};
+
 export type Spec = {
   label: string;
   shortLabel: string;
+  friendlyLabel: string;
+  plainHint: string;
   category: Category;
   icon: string;
   tone: NodeTone;
   outputs: string[];
+  outputLabels?: Record<string, string>;
   trigger?: boolean;
   defaults: Record<string, unknown>;
   fields: Field[];
 };
 
-export const TONE_CLASSES: Record<NodeTone, { header: string; badge: string; dot: string }> = {
+export const TONE_CLASSES: Record<NodeTone, { header: string; badge: string; dot: string; ring: string }> = {
   trigger: {
-    header: 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]',
+    header: 'bg-[#B45309] text-white border-[#92400E]',
     badge: 'bg-[#FEF3C7] text-[#92400E] border-[#F59E0B]/40',
-    dot: 'bg-[#CA8A04]',
+    dot: 'bg-[#F59E0B]',
+    ring: 'ring-[#F59E0B]/25',
   },
   http: {
-    header: 'bg-[#E0F2FE] text-[#075985] border-[#BAE6FD]',
+    header: 'bg-[#0369A1] text-white border-[#075985]',
     badge: 'bg-[#E0F2FE] text-[#075985] border-[#0284C7]/35',
     dot: 'bg-[#0284C7]',
+    ring: 'ring-[#0284C7]/25',
   },
   if: {
-    header: 'bg-[#E0E7FF] text-[#3730A3] border-[#C7D2FE]',
+    header: 'bg-[#4338CA] text-white border-[#3730A3]',
     badge: 'bg-[#E0E7FF] text-[#3730A3] border-[#4F46E5]/35',
     dot: 'bg-[#4F46E5]',
+    ring: 'ring-[#4F46E5]/25',
   },
   merge: {
-    header: 'bg-[#F3E8FF] text-[#6B21A8] border-[#E9D5FF]',
+    header: 'bg-[#6D28D9] text-white border-[#5B21B6]',
     badge: 'bg-[#F3E8FF] text-[#6B21A8] border-[#7C3AED]/35',
     dot: 'bg-[#7C3AED]',
+    ring: 'ring-[#7C3AED]/25',
   },
   code: {
-    header: 'bg-[#DCFCE7] text-[#166534] border-[#BBF7D0]',
+    header: 'bg-[#15803D] text-white border-[#166534]',
     badge: 'bg-[#DCFCE7] text-[#166534] border-[#16A34A]/35',
     dot: 'bg-[#16A34A]',
+    ring: 'ring-[#16A34A]/25',
   },
   llm: {
-    header: 'bg-[#FFEDD5] text-[#9A3412] border-[#FED7AA]',
-    badge: 'bg-[#FFEDD5] text-[#9A3412] border-[#C84B31]/35',
-    dot: 'bg-[#C84B31]',
+    header: 'bg-[#C2410C] text-white border-[#9A3412]',
+    badge: 'bg-[#FFEDD5] text-[#9A3412] border-[#EA580C]/35',
+    dot: 'bg-[#EA580C]',
+    ring: 'ring-[#EA580C]/25',
   },
   agent: {
-    header: 'bg-[#FCE7F3] text-[#9D174D] border-[#FBCFE8]',
+    header: 'bg-[#BE185D] text-white border-[#9D174D]',
     badge: 'bg-[#FCE7F3] text-[#9D174D] border-[#DB2777]/35',
     dot: 'bg-[#DB2777]',
+    ring: 'ring-[#DB2777]/25',
   },
   subworkflow: {
-    header: 'bg-[#E0F7FA] text-[#155E75] border-[#A5F3FC]',
-    badge: 'bg-[#E0F7FA] text-[#155E75] border-[#0891B2]/35',
+    header: 'bg-[#0E7490] text-white border-[#155E75]',
+    badge: 'bg-[#CFFAFE] text-[#155E75] border-[#0891B2]/35',
     dot: 'bg-[#0891B2]',
+    ring: 'ring-[#0891B2]/25',
   },
   knowledge: {
-    header: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
-    badge: 'bg-[#ECFDF5] text-[#065F46] border-[#059669]/35',
+    header: 'bg-[#047857] text-white border-[#065F46]',
+    badge: 'bg-[#D1FAE5] text-[#065F46] border-[#059669]/35',
     dot: 'bg-[#059669]',
+    ring: 'ring-[#059669]/25',
   },
   approval: {
-    header: 'bg-[#CCFBF1] text-[#115E59] border-[#99F6E4]',
+    header: 'bg-[#0F766E] text-white border-[#115E59]',
     badge: 'bg-[#CCFBF1] text-[#115E59] border-[#0D9488]/35',
     dot: 'bg-[#0D9488]',
+    ring: 'ring-[#0D9488]/25',
   },
   result: {
-    header: 'bg-[#E2E8F0] text-[#1E293B] border-[#CBD5E1]',
+    header: 'bg-[#1E293B] text-white border-[#0F172A]',
     badge: 'bg-[#E2E8F0] text-[#1E293B] border-[#475569]/35',
     dot: 'bg-[#475569]',
+    ring: 'ring-[#475569]/25',
   },
 };
 
@@ -205,6 +225,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   manualTrigger: {
     label: 'Manual Trigger',
     shortLabel: 'Manual',
+    friendlyLabel: 'Mulai Manual',
+    plainHint: 'Langkah pertama yang berjalan saat Anda menekan tombol Jalankan.',
     category: 'Input',
     icon: 'lucide:play',
     tone: 'trigger',
@@ -225,6 +247,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   webhookTrigger: {
     label: 'Webhook Trigger',
     shortLabel: 'Webhook',
+    friendlyLabel: 'Terima Webhook',
+    plainHint: 'Menunggu data kiriman otomatis dari aplikasi luar lewat alamat URL khusus.',
     category: 'Input',
     icon: 'lucide:webhook',
     tone: 'trigger',
@@ -244,6 +268,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   scheduleTrigger: {
     label: 'Schedule Trigger',
     shortLabel: 'Schedule',
+    friendlyLabel: 'Jadwal Rutin',
+    plainHint: 'Menjalankan alur secara otomatis berulang pada jam dan hari yang dijadwalkan.',
     category: 'Input',
     icon: 'lucide:clock',
     tone: 'trigger',
@@ -258,6 +284,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   httpRequest: {
     label: 'HTTP Request',
     shortLabel: 'HTTP',
+    friendlyLabel: 'Ambil / Kirim API',
+    plainHint: 'Menghubungi layanan web lain untuk mengambil informasi atau mengirim data.',
     category: 'Langkah',
     icon: 'lucide:globe',
     tone: 'http',
@@ -278,10 +306,13 @@ export const CATALOG: Record<NodeType, Spec> = {
   if: {
     label: 'If',
     shortLabel: 'If',
+    friendlyLabel: 'Cek Kondisi',
+    plainHint: 'Membagi rute aliran data ke jalur "Ya" atau "Tidak" sesuai aturan pengecekan.',
     category: 'Kontrol',
     icon: 'lucide:git-branch',
     tone: 'if',
     outputs: ['true', 'false'],
+    outputLabels: { true: 'Ya · true', false: 'Tidak · false' },
     defaults: { left: '', operator: 'equals' },
     fields: [
       { key: 'left', label: 'Kiri', kind: 'text', hint: EXPR_HINT },
@@ -292,6 +323,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   merge: {
     label: 'Merge',
     shortLabel: 'Merge',
+    friendlyLabel: 'Gabung Cabang',
+    plainHint: 'Menyatukan kembali beberapa cabang jalur menjadi satu alur berurutan.',
     category: 'Kontrol',
     icon: 'lucide:git-merge',
     tone: 'merge',
@@ -302,6 +335,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   code: {
     label: 'Code',
     shortLabel: 'Code',
+    friendlyLabel: 'Skrip Khusus',
+    plainHint: 'Mengolah seluruh data dengan logika JavaScript kustom di lingkungan aman.',
     category: 'Langkah',
     icon: 'lucide:code-xml',
     tone: 'code',
@@ -312,6 +347,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   llm: {
     label: 'LLM',
     shortLabel: 'LLM',
+    friendlyLabel: 'Asisten AI',
+    plainHint: 'Meminta AI membaca, merangkum, mengklasifikasi, atau menjawab setiap data masuk.',
     category: 'Langkah',
     icon: 'lucide:sparkles',
     tone: 'llm',
@@ -322,6 +359,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   agent: {
     label: 'Agent',
     shortLabel: 'Agent',
+    friendlyLabel: 'Agen AI + Tool',
+    plainHint: 'AI otonom yang bisa memanggil alat bantu (API, dokumen, atau alur lain) sebelum menjawab.',
     category: 'Langkah',
     icon: 'lucide:bot',
     tone: 'agent',
@@ -342,6 +381,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   executeWorkflow: {
     label: 'Sub-Workflow',
     shortLabel: 'Sub-WF',
+    friendlyLabel: 'Jalankan Alur Lain',
+    plainHint: 'Memanggil Workflow lain sebagai bagian dari langkah ini dan meneruskan hasilnya.',
     category: 'Langkah',
     icon: 'lucide:workflow',
     tone: 'subworkflow',
@@ -356,6 +397,8 @@ export const CATALOG: Record<NodeType, Spec> = {
   knowledge: {
     label: 'Knowledge',
     shortLabel: 'Knowledge',
+    friendlyLabel: 'Cari Pengetahuan',
+    plainHint: 'Mencari atau menyimpan catatan dokumen Markdown sebagai referensi AI.',
     category: 'Langkah',
     icon: 'lucide:book-open',
     tone: 'knowledge',
@@ -374,16 +417,21 @@ export const CATALOG: Record<NodeType, Spec> = {
   approval: {
     label: 'Approval',
     shortLabel: 'Approval',
+    friendlyLabel: 'Minta Persetujuan',
+    plainHint: 'Menghentikan alur sementara agar manusia bisa menyetujui atau menolak tiap item.',
     category: 'Kontrol',
     icon: 'lucide:user-check',
     tone: 'approval',
     outputs: ['approved', 'rejected'],
+    outputLabels: { approved: 'Setuju · approved', rejected: 'Tolak · rejected' },
     defaults: {},
     fields: [{ key: 'message', label: 'Pesan untuk approver', kind: 'textarea', optional: true, hint: EXPR_HINT }],
   },
   result: {
     label: 'Result',
     shortLabel: 'Result',
+    friendlyLabel: 'Hasil Akhir',
+    plainHint: 'Menandai data yang masuk ke sini sebagai jawaban akhir dari seluruh Workflow.',
     category: 'Kontrol',
     icon: 'lucide:flag',
     tone: 'result',
@@ -467,5 +515,82 @@ export function summarizeParams(
       return { text: 'Menunggu keputusan per Item', mono: false };
     case 'result':
       return { text: 'Item masuk = hasil Execution', mono: false };
+  }
+}
+
+/** Ubah ID teknis node (mis. `balas_test`, `triage_llm`) menjadi judul ramah baca. */
+export function humanizeNodeId(id: string): string {
+  const cleaned = id.replace(/[_-]+/g, ' ').trim();
+  if (!cleaned) return id;
+  return cleaned.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+const OP_LABEL: Record<string, string> = {
+  equals: 'sama dengan',
+  notEquals: 'tidak sama dengan',
+  contains: 'mengandung',
+  gt: 'lebih dari',
+  lt: 'kurang dari',
+  exists: 'tersedia',
+};
+
+/** Ringkasan ramah non-teknis untuk kartu Node di kanvas (menghilangkan komentar `//` dan kode mentah). */
+export function plainSummary(
+  type: NodeType,
+  params: Record<string, unknown>,
+  workflowId?: string,
+): string {
+  switch (type) {
+    case 'manualTrigger': {
+      const fields = Array.isArray(params.fields) ? (params.fields as RunField[]) : [];
+      return fields.length
+        ? `Mengisi form: ${fields.map((f) => f.label || f.name).join(', ')}`
+        : 'Dimulai manual dengan tombol Jalankan';
+    }
+    case 'scheduleTrigger':
+      return `Berjalan otomatis (${String(params.cron ?? '0 9 * * *')})`;
+    case 'webhookTrigger':
+      return workflowId ? `Menerima data dari /webhook/${workflowId}` : 'Menerima kiriman data eksternal';
+    case 'httpRequest': {
+      const url = String(params.url ?? '').trim();
+      return url ? `Menghubungi ${url}` : 'Mengambil atau mengirim data ke URL';
+    }
+    case 'if': {
+      const op = String(params.operator ?? 'equals');
+      const left = String(params.left ?? '').replace(/\{\{\s*json\.([^}\s]+)\s*\}\}/g, '$1').trim() || 'data';
+      if (op === 'exists') return `Jika kolom "${left}" tersedia`;
+      const right = params.right === undefined ? '…' : String(params.right);
+      return `Jika ${left} ${OP_LABEL[op] ?? op} ${right}`;
+    }
+    case 'merge':
+      return 'Menyatukan semua cabang jalur masuk';
+    case 'code': {
+      const raw = String(params.code ?? '');
+      const firstLine = raw.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+      if (firstLine.startsWith('//')) return firstLine.replace(/^\/\/\s*/, '');
+      return 'Mengolah dan merapikan data dengan skrip';
+    }
+    case 'llm': {
+      const model = String(params.model ?? '').trim();
+      return model ? `Memproses teks dengan AI (${model})` : 'Memproses teks dengan Asisten AI';
+    }
+    case 'agent': {
+      const tools = Array.isArray(params.tools) ? (params.tools as { name?: string }[]) : [];
+      return tools.length ? `AI bekerja dengan ${tools.length} alat bantu` : 'Agen AI menjawab otomatis';
+    }
+    case 'executeWorkflow': {
+      const wf = String(params.workflowId ?? '').trim();
+      return wf ? `Memanggil alur "${wf}"` : 'Menjalankan alur kerja lain';
+    }
+    case 'knowledge': {
+      const op = String(params.operation ?? 'search');
+      const col = String(params.collection ?? '').trim();
+      const opText = op === 'upsert' ? 'Menyimpan ke' : op === 'delete' ? 'Menghapus dari' : 'Mencari di';
+      return col ? `${opText} koleksi "${col}"` : 'Mengelola dokumen pengetahuan';
+    }
+    case 'approval':
+      return 'Menunggu persetujuan manusia';
+    case 'result':
+      return 'Menetapkan hasil akhir alur kerja';
   }
 }

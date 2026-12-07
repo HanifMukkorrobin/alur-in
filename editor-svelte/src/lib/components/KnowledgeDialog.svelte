@@ -245,7 +245,7 @@
   }
 
   const inputClass =
-    'mt-1 w-full rounded-[5px] border border-border-strong bg-surface-subtle px-2.5 py-1.5 text-[12px] text-ink focus:border-pine-800 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-pine-800/30';
+    'mt-1 w-full rounded-[8px] border border-border-strong bg-surface-subtle px-2.5 py-1.5 text-[12px] text-ink focus:border-transit focus:bg-surface focus:outline-none focus:ring-2 focus:ring-transit/25';
 </script>
 
 <dialog
@@ -255,12 +255,12 @@
     if (e.target === e.currentTarget) onClose();
   }}
   aria-labelledby="knowledge-title"
-  class="m-auto w-[min(920px,calc(100vw-2rem))] max-h-[min(88vh,820px)] overflow-hidden rounded-[8px] border border-border bg-surface p-0 text-ink shadow-2xl backdrop:bg-pine-950/45"
+  class="m-auto w-[min(920px,calc(100vw-2rem))] max-h-[min(88vh,820px)] overflow-hidden rounded-[14px] border border-border bg-surface p-0 text-ink shadow-2xl backdrop:bg-pine-950/45"
 >
   <div class="flex max-h-[min(88vh,820px)] flex-col">
     <header class="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3.5">
       <div class="flex items-center gap-2.5">
-        <span class="flex size-7 items-center justify-center rounded-[5px] bg-[#065F46] text-[#ECFDF5]">
+        <span class="flex size-8 items-center justify-center rounded-[10px] bg-[#047857] text-white">
           <Icon icon="lucide:book-open" class="size-4" />
         </span>
         <div>
@@ -305,8 +305,8 @@
                 <button
                   type="button"
                   onclick={() => loadCollectionForm(c)}
-                  class="w-full rounded-[5px] border px-2.5 py-2 text-left transition-colors {active
-                    ? 'border-pine-800 bg-surface shadow-xs'
+                  class="w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors {active
+                    ? 'border-transit bg-surface shadow-xs ring-2 ring-transit/15'
                     : 'border-border bg-surface/60 hover:bg-surface'}"
                 >
                   <div class="flex items-center justify-between gap-2">

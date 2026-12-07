@@ -8,6 +8,7 @@ export type CanvasView = {
   readonly exec: Execution | null;
   readonly errorNodes: Set<string>;
   readonly workflowId: string | null;
+  readonly stepIndexMap: Map<string, number>;
 };
 
 const CANVAS_VIEW_KEY = Symbol('alur-canvas-view');

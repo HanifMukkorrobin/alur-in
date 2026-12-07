@@ -31,28 +31,30 @@
   }
 
   const inputClass =
-    'mt-1 w-full rounded-[5px] border border-border-strong bg-surface-subtle px-2.5 py-1.5 text-[13px] text-ink focus:border-pine-800 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-pine-800/30';
+    'mt-1.5 w-full rounded-[8px] border border-border-strong bg-surface-subtle px-3 py-2 text-[13px] text-ink transition-all focus:border-transit focus:bg-surface focus:outline-none focus:ring-2 focus:ring-transit/25';
 </script>
 
 <div class="space-y-3">
   {#each fields as f (f.name)}
     <label class="block">
-      <span class="text-[12px] font-semibold text-ink">{f.label || f.name}</span>
+      <span class="text-[12px] font-bold text-ink">{f.label || f.name}</span>
       {#if f.kind === 'textarea'}
         <textarea
           rows={5}
           value={String(values[f.name] ?? '')}
           oninput={(e) => setField(f.name, e.currentTarget.value)}
+          placeholder={`Isi ${f.label || f.name}…`}
           class={inputClass}
         ></textarea>
       {:else}
         <input
           value={String(values[f.name] ?? '')}
           oninput={(e) => setField(f.name, e.currentTarget.value)}
+          placeholder={`Isi ${f.label || f.name}…`}
           class={inputClass}
         />
       {/if}
     </label>
   {/each}
-  <small class="block text-[11px] text-ink-muted">Form dari parameter Manual Trigger; hasilnya 1 Item.</small>
+  <small class="block text-[11px] text-ink-muted">Isian form ini otomatis dikirim sebagai data awal saat Anda menekan Jalankan.</small>
 </div>

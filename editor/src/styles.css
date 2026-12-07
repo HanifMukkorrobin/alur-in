@@ -1,30 +1,72 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("/fonts/manrope-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("/fonts/manrope-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 @theme {
-  --font-sans: 'Public Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'Manrope', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-pine-950: #142C23;
-  --color-pine-900: #1B3B2F;
-  --color-pine-800: #265242;
-  --color-pine-700: #316653;
-  --color-pine-200: #B8D4C5;
-  --color-pine-100: #D8EAE0;
+  /* Daylight Transit Rail Palette */
+  --color-pine-950: #09111F;
+  --color-pine-900: #0F172A;
+  --color-pine-800: #1E293B;
+  --color-pine-700: #334155;
+  --color-pine-200: #BAE6FD;
+  --color-pine-100: #E0F2FE;
 
-  --color-canvas: #F4F5F0;
+  --color-canvas: #F5F7FA;
   --color-surface: #FFFFFF;
-  --color-surface-subtle: #FAFAF7;
-  --color-border: #D8DCD3;
-  --color-border-strong: #C2C8BC;
+  --color-surface-subtle: #F8FAFC;
+  --color-border: #E2E8F0;
+  --color-border-strong: #CBD5E1;
 
-  --color-ink: #16241D;
-  --color-ink-muted: #4A5D52;
+  --color-ink: #0F172A;
+  --color-ink-muted: #475569;
 
-  --color-coral: #C84B31;
-  --color-coral-hover: #B03E26;
-  --color-coral-soft: #FDF1EE;
+  /* Aksi Utama: Sky-Cobalt Transit */
+  --color-coral: #0284C7;
+  --color-coral-hover: #0369A1;
+  --color-coral-soft: #F0F9FF;
 
-  --color-ok: #166534;
+  --color-transit: #0284C7;
+  --color-transit-hover: #0369A1;
+  --color-transit-soft: #E0F2FE;
+
+  --color-ok: #15803D;
   --color-fail: #DC2626;
   --color-skip: #64748B;
 }
@@ -40,16 +82,16 @@
     font-family: var(--font-sans);
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
-    caret-color: var(--color-coral);
+    caret-color: var(--color-transit);
   }
 
   ::selection {
-    background-color: #D8EAE0;
-    color: #142C23;
+    background-color: #BAE6FD;
+    color: #0F172A;
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-pine-800);
+    outline: 2px solid var(--color-transit);
     outline-offset: 2px;
   }
 
@@ -59,7 +101,7 @@
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: #C2C8BC transparent;
+    scrollbar-color: #CBD5E1 transparent;
   }
 
   *::-webkit-scrollbar {
@@ -72,75 +114,179 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background-color: #C2C8BC;
+    background-color: #CBD5E1;
     border-radius: 9999px;
   }
 
   .rail-scroll {
-    scrollbar-color: rgba(184, 212, 197, 0.35) transparent;
+    scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
   }
 
   .rail-scroll::-webkit-scrollbar-thumb {
-    background-color: rgba(184, 212, 197, 0.35);
+    background-color: rgba(148, 163, 184, 0.35);
   }
 }
 
-/* React Flow: selaras dengan palet Field Index */
+/* Keyframes Animasi Interaktif Peta Rute Siang */
+@keyframes alurNodeEnter {
+  0% {
+    transform: translateY(4px) scale(0.97);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes alurPanelEnter {
+  0% {
+    transform: translateY(3px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes alurRouteFlow {
+  0% {
+    stroke-dashoffset: 32;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes alurRunningRing {
+  0%, 100% {
+    box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.18), 0 8px 20px rgba(2, 132, 199, 0.14);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(2, 132, 199, 0.28), 0 10px 24px rgba(2, 132, 199, 0.22);
+  }
+}
+
+@keyframes alurWaitingRing {
+  0%, 100% {
+    box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.18), 0 8px 20px rgba(13, 148, 136, 0.12);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(13, 148, 136, 0.28), 0 10px 24px rgba(13, 148, 136, 0.2);
+  }
+}
+
+@keyframes alurShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes alurDialogIn {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-node-enter {
+  animation: alurNodeEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-panel-enter {
+  animation: alurPanelEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-running-ring {
+  animation: alurRunningRing 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.animate-waiting-ring {
+  animation: alurWaitingRing 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.animate-progress-shimmer {
+  animation: alurShimmer 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+dialog[open] {
+  animation: alurDialogIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* React Flow: Peta Rute Siang (Daylight Transit) */
 .react-flow__pane {
   background-color: var(--color-canvas);
+  background-image: radial-gradient(#CBD5E1 1.35px, transparent 1.35px);
+  background-size: 22px 22px;
 }
 
 .react-flow__edge-path {
-  stroke: #7B8E83;
-  stroke-width: 2;
-  transition: stroke 180ms cubic-bezier(0.16, 1, 0.3, 1), stroke-width 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  stroke: #94A3B8;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  transition: stroke 200ms cubic-bezier(0.16, 1, 0.3, 1), stroke-width 200ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease;
+}
+
+.react-flow__edge:hover .react-flow__edge-path {
+  stroke: #0284C7;
+  stroke-width: 3;
 }
 
 .react-flow__edge.selected .react-flow__edge-path {
-  stroke: #1B3B2F;
-  stroke-width: 2.5;
+  stroke: #0F172A;
+  stroke-width: 3;
 }
 
 .react-flow__edge.edge-active .react-flow__edge-path {
-  stroke: #166534;
-  stroke-width: 2.4;
+  stroke: #16A34A;
+  stroke-width: 2.75;
 }
 
 .react-flow__edge.edge-running .react-flow__edge-path {
-  stroke: #C84B31;
-  stroke-width: 2.6;
+  stroke: #0284C7;
+  stroke-width: 3.25;
+  stroke-dasharray: 10 6;
+  animation: alurRouteFlow 0.7s linear infinite;
 }
 
 .react-flow__edge.edge-skipped .react-flow__edge-path {
-  stroke: #94A3B8;
+  stroke: #CBD5E1;
   stroke-width: 1.75;
-  stroke-dasharray: 6 4;
+  stroke-dasharray: 5 5;
 }
 
 .react-flow__edge.has-error .react-flow__edge-path {
   stroke: #DC2626;
-  stroke-width: 2.5;
+  stroke-width: 2.75;
+  stroke-dasharray: 8 6;
+  animation: alurRouteFlow 0.9s linear infinite;
 }
 
 .react-flow__handle {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
   border-radius: 9999px;
   background: #FFFFFF;
-  border: 2px solid #4A5D52;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms ease, background-color 150ms ease;
+  border: 2.5px solid #475569;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
 }
 
 .react-flow__handle:hover {
-  transform: scale(1.25);
-  border-color: #C84B31;
-  background: #FDF1EE;
+  transform: scale(1.3);
+  border-color: #0284C7;
+  background: #E0F2FE;
+  box-shadow: 0 0 0 4px rgba(2, 132, 199, 0.2);
 }
 
 .react-flow__controls {
   border: 1px solid var(--color-border);
-  border-radius: 6px;
-  box-shadow: 0 2px 6px rgba(22, 36, 29, 0.07);
+  border-radius: 10px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
   overflow: hidden;
 }
 
@@ -148,8 +294,35 @@
   background-color: #FFFFFF;
   border-bottom-color: var(--color-border);
   color: var(--color-ink);
+  transition: background-color 140ms ease;
 }
 
 .react-flow__controls-button:hover {
   background-color: var(--color-surface-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-node-enter,
+  .animate-panel-enter,
+  .animate-running-ring,
+  .animate-waiting-ring,
+  .animate-progress-shimmer,
+  dialog[open],
+  .react-flow__edge.edge-running .react-flow__edge-path,
+  .react-flow__edge.has-error .react-flow__edge-path {
+    animation: none !important;
+  }
+
+  .edge-packet {
+    display: none;
+  }
+
+  .react-flow__edge.edge-running .react-flow__edge-path {
+    stroke-dasharray: none;
+  }
+
+  .alur-node,
+  .alur-node-surface {
+    transition-duration: 1ms !important;
+  }
 }

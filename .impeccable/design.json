@@ -1,78 +1,403 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-02T07:36:16Z",
+  "generatedAt": "2026-12-07T07:53:00Z",
   "title": "Design System: alur-in Editor",
   "extensions": {
     "colorMeta": {
-      "pine-950": { "role": "neutral", "displayName": "Pine 950", "canonical": "#142C23", "tonalRamp": ["#142C23", "#1B3B2F", "#265242", "#316653", "#7B8E83", "#B8D4C5", "#D8EAE0", "#FFFFFF"] },
-      "pine-900": { "role": "primary", "displayName": "Pine 900", "canonical": "#1B3B2F", "tonalRamp": ["#142C23", "#1B3B2F", "#265242", "#316653", "#7B8E83", "#B8D4C5", "#D8EAE0", "#FFFFFF"] },
-      "coral": { "role": "primary", "displayName": "Coral Accent", "canonical": "#C84B31", "tonalRamp": ["#7F2312", "#A0311D", "#B03E26", "#C84B31", "#E56850", "#F29381", "#F9C3B9", "#FDF1EE"] },
-      "canvas": { "role": "neutral", "displayName": "Canvas Background", "canonical": "#F4F5F0", "tonalRamp": ["#16241D", "#4A5D52", "#94A3B8", "#C2C8BC", "#D8DCD3", "#FAFAF7", "#F4F5F0", "#FFFFFF"] }
+      "transit": {
+        "role": "primary",
+        "displayName": "Transit Sky-Cobalt",
+        "canonical": "#0284C7",
+        "tonalRamp": ["#082F49", "#0C4A6E", "#075985", "#0369A1", "#0284C7", "#38BDF8", "#BAE6FD", "#F0F9FF"]
+      },
+      "transit-hover": {
+        "role": "primary",
+        "displayName": "Transit Deep",
+        "canonical": "#0369A1",
+        "tonalRamp": ["#082F49", "#0C4A6E", "#075985", "#0369A1", "#0284C7", "#38BDF8", "#BAE6FD", "#F0F9FF"]
+      },
+      "transit-soft": {
+        "role": "primary",
+        "displayName": "Transit Soft",
+        "canonical": "#E0F2FE",
+        "tonalRamp": ["#082F49", "#0C4A6E", "#075985", "#0369A1", "#0284C7", "#7DD3FC", "#E0F2FE", "#F0F9FF"]
+      },
+      "transit-whisper": {
+        "role": "primary",
+        "displayName": "Transit Whisper",
+        "canonical": "#F0F9FF",
+        "tonalRamp": ["#082F49", "#0C4A6E", "#075985", "#0369A1", "#0284C7", "#7DD3FC", "#E0F2FE", "#F0F9FF"]
+      },
+      "transit-ring": {
+        "role": "primary",
+        "displayName": "Transit Ring",
+        "canonical": "#BAE6FD",
+        "tonalRamp": ["#082F49", "#0C4A6E", "#075985", "#0369A1", "#0284C7", "#7DD3FC", "#BAE6FD", "#F0F9FF"]
+      },
+      "rail-deep": {
+        "role": "neutral",
+        "displayName": "Rail Deep",
+        "canonical": "#09111F",
+        "tonalRamp": ["#09111F", "#0F172A", "#1E293B", "#334155", "#475569", "#94A3B8", "#CBD5E1", "#F1F5F9"]
+      },
+      "rail": {
+        "role": "neutral",
+        "displayName": "Navy Slate Rail",
+        "canonical": "#0F172A",
+        "tonalRamp": ["#09111F", "#0F172A", "#1E293B", "#334155", "#475569", "#94A3B8", "#CBD5E1", "#F1F5F9"]
+      },
+      "rail-elevated": {
+        "role": "neutral",
+        "displayName": "Rail Elevated",
+        "canonical": "#1E293B",
+        "tonalRamp": ["#09111F", "#0F172A", "#1E293B", "#334155", "#475569", "#94A3B8", "#CBD5E1", "#F1F5F9"]
+      },
+      "rail-muted": {
+        "role": "neutral",
+        "displayName": "Rail Muted",
+        "canonical": "#334155",
+        "tonalRamp": ["#09111F", "#0F172A", "#1E293B", "#334155", "#475569", "#94A3B8", "#CBD5E1", "#F1F5F9"]
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Porcelain Canvas",
+        "canonical": "#F5F7FA",
+        "tonalRamp": ["#0F172A", "#334155", "#64748B", "#94A3B8", "#CBD5E1", "#E2E8F0", "#F5F7FA", "#FFFFFF"]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Pure White Surface",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["#0F172A", "#334155", "#64748B", "#94A3B8", "#CBD5E1", "#E2E8F0", "#F8FAFC", "#FFFFFF"]
+      },
+      "surface-subtle": {
+        "role": "neutral",
+        "displayName": "Surface Subtle",
+        "canonical": "#F8FAFC",
+        "tonalRamp": ["#0F172A", "#334155", "#64748B", "#94A3B8", "#CBD5E1", "#E2E8F0", "#F8FAFC", "#FFFFFF"]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Hairline Border",
+        "canonical": "#E2E8F0",
+        "tonalRamp": ["#0F172A", "#334155", "#475569", "#64748B", "#94A3B8", "#CBD5E1", "#E2E8F0", "#F8FAFC"]
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Strong Border & Dots",
+        "canonical": "#CBD5E1",
+        "tonalRamp": ["#0F172A", "#334155", "#475569", "#64748B", "#94A3B8", "#CBD5E1", "#E2E8F0", "#F8FAFC"]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Deep Ink",
+        "canonical": "#0F172A",
+        "tonalRamp": ["#09111F", "#0F172A", "#1E293B", "#334155", "#475569", "#64748B", "#94A3B8", "#E2E8F0"]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Slate Ink Muted",
+        "canonical": "#475569",
+        "tonalRamp": ["#09111F", "#0F172A", "#1E293B", "#334155", "#475569", "#64748B", "#94A3B8", "#E2E8F0"]
+      },
+      "ok": {
+        "role": "secondary",
+        "displayName": "Success Emerald",
+        "canonical": "#15803D",
+        "tonalRamp": ["#052E16", "#14532D", "#166534", "#15803D", "#16A34A", "#4ADE80", "#BBF7D0", "#DCFCE7"]
+      },
+      "ok-edge": {
+        "role": "secondary",
+        "displayName": "Active Edge Green",
+        "canonical": "#16A34A",
+        "tonalRamp": ["#052E16", "#14532D", "#166534", "#15803D", "#16A34A", "#4ADE80", "#BBF7D0", "#DCFCE7"]
+      },
+      "fail": {
+        "role": "secondary",
+        "displayName": "Error Crimson",
+        "canonical": "#DC2626",
+        "tonalRamp": ["#450A0A", "#7F1D1D", "#991B1B", "#B91C1C", "#DC2626", "#F87171", "#FECACA", "#FEF2F2"]
+      },
+      "skip": {
+        "role": "neutral",
+        "displayName": "Skipped Slate",
+        "canonical": "#64748B",
+        "tonalRamp": ["#0F172A", "#1E293B", "#334155", "#475569", "#64748B", "#94A3B8", "#CBD5E1", "#F1F5F9"]
+      },
+      "waiting": {
+        "role": "secondary",
+        "displayName": "Approval Teal",
+        "canonical": "#0F766E",
+        "tonalRamp": ["#042F2E", "#134E4A", "#115E59", "#0F766E", "#0D9488", "#5EEAD4", "#CCFBF1", "#F0FDFA"]
+      },
+      "dirty": {
+        "role": "secondary",
+        "displayName": "Unsaved Amber",
+        "canonical": "#D97706",
+        "tonalRamp": ["#451A03", "#78350F", "#92400E", "#B45309", "#D97706", "#F59E0B", "#FDE68A", "#FEF3C7"]
+      },
+      "tone-trigger": {
+        "role": "tertiary",
+        "displayName": "Route Tone: Trigger",
+        "canonical": "#B45309",
+        "tonalRamp": ["#451A03", "#78350F", "#92400E", "#B45309", "#D97706", "#F59E0B", "#FDE68A", "#FEF3C7"]
+      },
+      "tone-http": {
+        "role": "tertiary",
+        "displayName": "Route Tone: HTTP",
+        "canonical": "#0369A1",
+        "tonalRamp": ["#082F49", "#0C4A6E", "#075985", "#0369A1", "#0284C7", "#38BDF8", "#BAE6FD", "#E0F2FE"]
+      },
+      "tone-if": {
+        "role": "tertiary",
+        "displayName": "Route Tone: If Branch",
+        "canonical": "#4338CA",
+        "tonalRamp": ["#1E1B4B", "#312E81", "#3730A3", "#4338CA", "#4F46E5", "#818CF8", "#C7D2FE", "#E0E7FF"]
+      },
+      "tone-merge": {
+        "role": "tertiary",
+        "displayName": "Route Tone: Merge",
+        "canonical": "#6D28D9",
+        "tonalRamp": ["#2E1065", "#4C1D95", "#5B21B6", "#6D28D9", "#7C3AED", "#A78BFA", "#DDD6FE", "#F3E8FF"]
+      },
+      "tone-code": {
+        "role": "tertiary",
+        "displayName": "Route Tone: Code",
+        "canonical": "#15803D",
+        "tonalRamp": ["#052E16", "#14532D", "#166534", "#15803D", "#16A34A", "#4ADE80", "#BBF7D0", "#DCFCE7"]
+      },
+      "tone-llm": {
+        "role": "tertiary",
+        "displayName": "Route Tone: LLM",
+        "canonical": "#C2410C",
+        "tonalRamp": ["#431407", "#7C2D12", "#9A3412", "#C2410C", "#EA580C", "#FB923C", "#FED7AA", "#FFEDD5"]
+      },
+      "tone-agent": {
+        "role": "tertiary",
+        "displayName": "Route Tone: Agent",
+        "canonical": "#BE185D",
+        "tonalRamp": ["#500724", "#831843", "#9D174D", "#BE185D", "#DB2777", "#F472B6", "#FBCFE8", "#FCE7F3"]
+      },
+      "tone-subworkflow": {
+        "role": "tertiary",
+        "displayName": "Route Tone: Sub-Workflow",
+        "canonical": "#0E7490",
+        "tonalRamp": ["#083344", "#164E63", "#155E75", "#0E7490", "#0891B2", "#22D3EE", "#A5F3FC", "#CFFAFE"]
+      },
+      "tone-knowledge": {
+        "role": "tertiary",
+        "displayName": "Route Tone: Knowledge",
+        "canonical": "#047857",
+        "tonalRamp": ["#022C22", "#064E3B", "#065F46", "#047857", "#059669", "#34D399", "#A7F3D0", "#D1FAE5"]
+      },
+      "tone-approval": {
+        "role": "tertiary",
+        "displayName": "Route Tone: Approval",
+        "canonical": "#0F766E",
+        "tonalRamp": ["#042F2E", "#134E4A", "#115E59", "#0F766E", "#0D9488", "#2DD4BF", "#99F6E4", "#CCFBF1"]
+      },
+      "tone-result": {
+        "role": "tertiary",
+        "displayName": "Route Tone: Result",
+        "canonical": "#1E293B",
+        "tonalRamp": ["#09111F", "#0F172A", "#1E293B", "#334155", "#475569", "#64748B", "#CBD5E1", "#E2E8F0"]
+      }
     },
     "typographyMeta": {
-      "display": { "displayName": "Display & Headers", "purpose": "Workflow titles and major structural headings." },
-      "body": { "displayName": "Body & UI", "purpose": "Standard prose, labels, and form descriptions." },
-      "mono": { "displayName": "Monospace", "purpose": "Expressions, code blocks, endpoints, and metrics." }
+      "display": {
+        "displayName": "Display & Brand Wordmark",
+        "purpose": "Sidebar brand title (alur-in) and empty-state welcome headline."
+      },
+      "headline": {
+        "displayName": "Panel & Station Headline",
+        "purpose": "Inspector header titles and humanized station card names."
+      },
+      "title": {
+        "displayName": "Action & Section Title",
+        "purpose": "Toolbar buttons, section headers, and parameter field titles."
+      },
+      "body": {
+        "displayName": "Plain-Language UI Body",
+        "purpose": "Workflow descriptions, station plainSummary text, and easy-view values."
+      },
+      "label": {
+        "displayName": "Status & Branch Label",
+        "purpose": "StatusBadge pills, multi-output branch chips, and rail sub-headers."
+      },
+      "mono": {
+        "displayName": "Technical Monospace",
+        "purpose": "Node IDs, {{ json.* }} expressions, endpoints, JS code, JSON payloads, timestamps, and tabular counters."
+      }
     },
     "shadows": [
-      { "name": "node-resting", "value": "0 1px 3px rgba(22, 36, 29, 0.06)", "purpose": "Default card and node elevation." },
-      { "name": "node-selected", "value": "0 4px 12px rgba(27, 59, 47, 0.14)", "purpose": "Active focused node highlight." }
+      {
+        "name": "node-resting",
+        "value": "0 4px 14px rgba(15, 23, 42, 0.06)",
+        "purpose": "Default elevation for resting AlurNode station cards on the dotted canvas."
+      },
+      {
+        "name": "node-hover",
+        "value": "0 10px 24px rgba(2, 132, 199, 0.12)",
+        "purpose": "Hover lift under hovered AlurNode station cards."
+      },
+      {
+        "name": "node-selected",
+        "value": "0 10px 24px rgba(2, 132, 199, 0.16)",
+        "purpose": "Selected AlurNode card elevation paired with a 4px tone ring."
+      },
+      {
+        "name": "node-error",
+        "value": "0 6px 18px rgba(220, 38, 38, 0.16)",
+        "purpose": "Validation error highlight under invalid AlurNode station cards."
+      },
+      {
+        "name": "button-primary-cta",
+        "value": "0 2px 8px rgba(2, 132, 199, 0.28)",
+        "purpose": "Subtle sky-cobalt lift under the primary Jalankan button."
+      },
+      {
+        "name": "flow-controls",
+        "value": "0 4px 12px rgba(15, 23, 42, 0.08)",
+        "purpose": "Floating elevation for React Flow / Svelte Flow canvas zoom controls."
+      },
+      {
+        "name": "handle-dot",
+        "value": "0 1px 3px rgba(15, 23, 42, 0.14)",
+        "purpose": "Crisp separation for 12px circular port handles on station cards."
+      }
     ],
     "motion": [
-      { "name": "standard", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Standard snappy transition for edges and panels." }
+      {
+        "name": "ease-transit-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Crisp deceleration for node entry (240ms), panel entry (180ms), dialog entry (220ms), edge transitions (200ms), and handle hover (160ms)."
+      },
+      {
+        "name": "ease-pulse",
+        "value": "cubic-bezier(0.4, 0, 0.6, 1)",
+        "purpose": "Smooth breathing curve for running (1.6s) and approval-waiting (2s) station ring pulses."
+      },
+      {
+        "name": "ease-shimmer",
+        "value": "cubic-bezier(0.4, 0, 0.2, 1)",
+        "purpose": "Progress shimmer sweep (1.4s) inside running station footers."
+      },
+      {
+        "name": "route-flow-dash",
+        "value": "alurRouteFlow 0.7s linear infinite",
+        "purpose": "Dashed stroke-dashoffset travel on active running edges (0.9s on error edges), accompanied by 0.95s SVG animateMotion packet dots."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "prefers-reduced-motion: reduce",
+        "purpose": "Disables all keyframe animations, hides .edge-packet SVG dots, clears running dasharray, and reduces card transitions to 1ms."
+      }
     ],
     "breakpoints": [
-      { "name": "lg", "value": "1024px" }
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
     ]
   },
   "components": [
     {
-      "name": "Primary Button",
+      "name": "Primary Button (Jalankan)",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Primary action button for running workflows.",
-      "html": "<button class=\"ds-btn-primary\">Jalankan</button>",
-      "css": ".ds-btn-primary { background: #C84B31; color: #FFFFFF; padding: 6px 12px; font-weight: 600; border: none; border-radius: 5px; font-size: 13px; cursor: pointer; transition: background 0.2s ease; } .ds-btn-primary:hover { background: #B03E26; }"
+      "description": "Single primary sky-cobalt pill CTA in the top toolbar that validates, saves, and executes the workflow.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\"><svg viewBox=\"0 0 24 24\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z\"/></svg><span>Jalankan</span></button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; border: none; border-radius: 9999px; background: var(--color-transit, #0284C7); color: var(--color-surface, #FFFFFF); padding: 6px 16px; font-family: var(--font-sans, 'Manrope', sans-serif); font-size: 13px; font-weight: 700; cursor: pointer; box-shadow: 0 2px 8px rgba(2, 132, 199, 0.28); transition: background-color 160ms ease, transform 160ms ease; } .ds-btn-primary:hover { background: var(--color-transit-hover, #0369A1); } .ds-btn-primary:active { transform: scale(0.98); } .ds-btn-primary:focus-visible { outline: 2px solid var(--color-transit, #0284C7); outline-offset: 2px; }"
     },
     {
-      "name": "Workflow Node Card",
+      "name": "Secondary Toolbar Pill",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Outlined crisp white pill for secondary toolbar actions such as Simpan, Panduan, and Knowledge.",
+      "html": "<button class=\"ds-btn-secondary\" type=\"button\"><svg viewBox=\"0 0 24 24\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v16m8.001-2A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2a5 5 0 0 1 4-2z\"/></svg><span>Panduan</span></button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--color-border-strong, #CBD5E1); border-radius: 9999px; background: var(--color-surface, #FFFFFF); color: var(--color-ink, #0F172A); padding: 6px 14px; font-family: var(--font-sans, 'Manrope', sans-serif); font-size: 12px; font-weight: 700; cursor: pointer; transition: border-color 160ms ease, color 160ms ease, transform 160ms ease; } .ds-btn-secondary svg { color: var(--color-transit, #0284C7); } .ds-btn-secondary:hover { border-color: var(--color-transit, #0284C7); color: var(--color-transit, #0284C7); } .ds-btn-secondary:active { transform: scale(0.98); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--color-transit, #0284C7); outline-offset: 2px; }"
+    },
+    {
+      "name": "Transit Station Card (AlurNode)",
       "kind": "card",
       "refersTo": "node-card",
-      "description": "Node card representation inside the React Flow canvas.",
-      "html": "<div class=\"ds-node\"><div class=\"ds-header\">Manual Trigger</div><div class=\"ds-body\"><span class=\"ds-id\">mulai</span><p class=\"ds-desc\">Input dari tombol Jalankan</p></div></div>",
-      "css": ".ds-node { background: #FFFFFF; border: 1px solid #C2C8BC; border-radius: 6px; min-width: 216px; box-shadow: 0 1px 3px rgba(22, 36, 29, 0.06); font-family: 'Public Sans', sans-serif; } .ds-header { background: #FEF3C7; color: #92400E; border-bottom: 1px solid #FDE68A; padding: 6px 10px; font-size: 11px; font-weight: 600; border-top-left-radius: 5px; border-top-right-radius: 5px; } .ds-body { padding: 10px 12px; } .ds-id { font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 600; color: #16241D; } .ds-desc { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #4A5D52; margin: 4px 0 0 0; }"
+      "description": "DAG station card with a full-bleed category route ribbon, step badge, friendly title, mono ID pill, plain summary, and live execution footer.",
+      "html": "<div class=\"ds-station\" tabindex=\"0\"><div class=\"ds-station-head\"><span class=\"ds-station-type\"><svg viewBox=\"0 0 24 24\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M9 5h8.5a1 1 0 0 1 0 7h-11a1 1 0 0 0 0 7H15\"/><circle cx=\"18\" cy=\"19\" r=\"3\"/><circle cx=\"6\" cy=\"5\" r=\"3\"/></svg>Asisten AI</span><span class=\"ds-station-step\">02</span></div><div class=\"ds-station-body\"><div class=\"ds-station-row\"><span class=\"ds-station-title\">Ringkas Tiket</span><span class=\"ds-station-id\">ringkas_tiket</span></div><p class=\"ds-station-desc\">Memproses teks dengan AI (gpt-4o-mini)</p></div><div class=\"ds-station-foot\"><span class=\"ds-station-ok\">Selesai</span><span class=\"ds-station-count\">1 → 1 data</span></div></div>",
+      "css": ".ds-station { width: 256px; border: 1px solid var(--color-border-strong, #CBD5E1); border-radius: 14px; background: var(--color-surface, #FFFFFF); box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06); font-family: var(--font-sans, 'Manrope', sans-serif); overflow: hidden; transition: border-color 200ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-station:hover { border-color: var(--color-transit, #0284C7); box-shadow: 0 10px 24px rgba(2, 132, 199, 0.12); } .ds-station:focus-visible { outline: 2px solid var(--color-transit, #0284C7); outline-offset: 2px; } .ds-station-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: #C2410C; border-bottom: 1px solid #9A3412; color: #FFFFFF; font-size: 12px; font-weight: 700; } .ds-station-type { display: inline-flex; align-items: center; gap: 6px; } .ds-station-step { border-radius: 9999px; background: rgba(0,0,0,0.2); padding: 2px 8px; font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; } .ds-station-body { padding: 12px 14px; } .ds-station-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; } .ds-station-title { font-size: 14px; font-weight: 800; color: var(--color-ink, #0F172A); } .ds-station-id { border-radius: 4px; background: var(--color-surface-subtle, #F8FAFC); border: 1px solid var(--color-border, #E2E8F0); padding: 2px 6px; font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 10px; color: var(--color-ink-muted, #475569); } .ds-station-desc { margin: 6px 0 0; font-size: 12px; line-height: 1.35; color: var(--color-ink-muted, #475569); } .ds-station-foot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--color-border, #E2E8F0); background: var(--color-surface-subtle, #F8FAFC); padding: 8px 14px; font-size: 11px; font-variant-numeric: tabular-nums; } .ds-station-ok { font-weight: 700; color: var(--color-ok, #15803D); } .ds-station-count { border-radius: 9999px; background: var(--color-surface, #FFFFFF); border: 1px solid var(--color-border, #E2E8F0); padding: 2px 8px; font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 10px; font-weight: 600; color: var(--color-ink-muted, #475569); }"
     },
     {
       "name": "Parameter Input Field",
       "kind": "input",
       "refersTo": "input-field",
-      "description": "Form input for node parameter configuration.",
-      "html": "<label class=\"ds-label\">URL<input class=\"ds-input\" value=\"https://api.example.com\"/></label>",
-      "css": ".ds-label { font-size: 12px; font-weight: 600; color: #16241D; font-family: 'Public Sans', sans-serif; display: block; } .ds-input { margin-top: 4px; width: 100%; background: #FAFAF7; border: 1px solid #C2C8BC; border-radius: 5px; padding: 6px 10px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #16241D; outline: none; box-sizing: border-box; }"
+      "description": "Inspector field with subtle slate fill, crisp border, sky-cobalt focus ring, and onBlur commit semantics.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-label\">URL Target <span class=\"ds-field-opt\">Opsional</span></span><input class=\"ds-field-input\" value=\"https://api.example.com/v1/tickets\" /></label>",
+      "css": ".ds-field { display: block; font-family: var(--font-sans, 'Manrope', sans-serif); } .ds-field-label { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; color: var(--color-ink, #0F172A); } .ds-field-opt { border-radius: 9999px; background: var(--color-surface-subtle, #F8FAFC); padding: 2px 8px; font-size: 10px; font-weight: 600; color: var(--color-ink-muted, #475569); } .ds-field-input { margin-top: 6px; width: 100%; border: 1px solid var(--color-border-strong, #CBD5E1); border-radius: 8px; background: var(--color-surface-subtle, #F8FAFC); padding: 8px 12px; font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 12px; color: var(--color-ink, #0F172A); transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease; } .ds-field-input:focus { outline: none; background: var(--color-surface, #FFFFFF); border-color: var(--color-transit, #0284C7); box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.25); }"
+    },
+    {
+      "name": "Execution Status Badge",
+      "kind": "chip",
+      "refersTo": "status-badge",
+      "description": "Full-pill status badge displaying live execution state in plain Indonesian.",
+      "html": "<span class=\"ds-badge-waiting\"><svg viewBox=\"0 0 24 24\" width=\"12\" height=\"12\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><polyline points=\"16 11 18 13 22 9\"/></svg>Menunggu Persetujuan</span>",
+      "css": ".ds-badge-waiting { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #99F6E4; border-radius: 9999px; background: #CCFBF1; color: #0F766E; padding: 2px 10px; font-family: var(--font-sans, 'Manrope', sans-serif); font-size: 11px; font-weight: 700; }"
+    },
+    {
+      "name": "Dark Rail Navigation Item",
+      "kind": "nav",
+      "refersTo": "sidebar-rail",
+      "description": "Workflow selector row inside the 264px navy-slate left rail with active sky-cobalt pill state.",
+      "html": "<div class=\"ds-rail\"><button class=\"ds-rail-item is-active\" type=\"button\"><div class=\"ds-rail-row\"><span>Nala Helpdesk Triage</span><span class=\"ds-rail-dot\"></span></div><div class=\"ds-rail-id\">nala-helpdesk-triage</div></button><button class=\"ds-rail-item\" type=\"button\"><div class=\"ds-rail-row\"><span>Klasifikasi Email</span></div><div class=\"ds-rail-id\">email-triage</div></button></div>",
+      "css": ".ds-rail { width: 240px; padding: 10px; background: #0F172A; border-radius: 10px; display: flex; flex-direction: column; gap: 4px; font-family: var(--font-sans, 'Manrope', sans-serif); } .ds-rail-item { width: 100%; border: none; border-radius: 9px; padding: 6px 10px; text-align: left; background: transparent; color: #E2E8F0; cursor: pointer; transition: background-color 150ms ease, color 150ms ease; } .ds-rail-item:hover { background: #1E293B; color: #FFFFFF; } .ds-rail-item.is-active { background: #0284C7; color: #FFFFFF; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); } .ds-rail-item:focus-visible { outline: 2px solid #BAE6FD; outline-offset: 2px; } .ds-rail-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 700; } .ds-rail-dot { width: 8px; height: 8px; border-radius: 9999px; background: #FFFFFF; } .ds-rail-id { margin-top: 2px; font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 10px; color: #94A3B8; } .ds-rail-item.is-active .ds-rail-id { color: #E0F2FE; }"
+    },
+    {
+      "name": "Animated Transit Connection (AlurEdge)",
+      "kind": "custom",
+      "refersTo": "node-card",
+      "description": "Bezier DAG connection with sky-cobalt dashed flow and animated packet circle during execution.",
+      "html": "<svg class=\"ds-edge-preview\" viewBox=\"0 0 260 64\" width=\"260\" height=\"64\"><path class=\"ds-edge-track\" d=\"M 16 44 C 100 44, 160 20, 244 20\" /><circle class=\"ds-edge-packet\" cx=\"130\" cy=\"32\" r=\"5\" /></svg>",
+      "css": ".ds-edge-preview { background: var(--color-canvas, #F5F7FA); background-image: radial-gradient(#CBD5E1 1.35px, transparent 1.35px); background-size: 22px 22px; border: 1px solid var(--color-border, #E2E8F0); border-radius: 10px; } .ds-edge-track { fill: none; stroke: var(--color-transit, #0284C7); stroke-width: 3.25; stroke-linecap: round; stroke-dasharray: 10 6; } .ds-edge-packet { fill: var(--color-transit, #0284C7); stroke: #FFFFFF; stroke-width: 2; }"
     }
   ],
   "narrative": {
-    "northStar": "The Editorial Sanctuary",
-    "overview": "The alur-in Editor combines high-density operational clarity with a tactile, paper-like workshop aesthetic. Built around deep forest pines, warm canvas backdrops, and decisive terracotta action accents, the interface treats workflow orchestration as a precise, calm editorial craft.",
+    "northStar": "Peta Rute Siang (Daylight Transit)",
+    "overview": "The alur-in Editor models DAG workflow orchestration after a modern daylight transit map (`seed:b6f210532df5a5a1`). A high-contrast navy-slate navigation rail anchors the left edge while a bright porcelain dot-grid canvas keeps multi-branch workflows immediately legible in sunlit offices and projector demos. Each workflow Node reads like a transit station card: a saturated category route ribbon with an inline step index at the top, a human-friendly title and plain-language summary in the middle, and live execution telemetry along the bottom edge.\n\nInstead of confronting non-technical stakeholders with raw JSON payloads or marketing chrome, the interface stages complexity progressively. Running a workflow drives animated sky-cobalt data packets along active Bezier tracks, pulses running or approval-waiting stations, and opens the right inspector in \"Ringkasan Mudah\" view before offering \"JSON Teknis\" inspection. Both the React (`editor/`) and Svelte 5 (`editor-svelte/`) editors implement identical tokens, layout geometry, and motion semantics across `@xyflow/react` and `@xyflow/svelte`.",
     "keyCharacteristics": [
-      "Deep pine sidebars paired with crisp white card surfaces and dark slate typography.",
-      "Monospace integration for all code snippets, endpoint paths, and execution metrics.",
-      "Color-coded node tones and edge states mirroring backend execution snapshots."
+      "High-contrast navy-slate navigation rail paired with a bright porcelain dot-grid canvas and crisp white toolbar and inspector surfaces.",
+      "Thirteen workflow Node types grouped into eleven high-contrast route ribbon tones with human-friendly labels (`friendlyLabel`) and plain-language summaries (`plainSummary`).",
+      "Live execution choreography with animated SVG data packets on running connections, pulsing station rings, and progressive \"Ringkasan Mudah\" vs \"JSON Teknis\" item inspection."
     ],
     "rules": [
-      { "name": "The Tone Badge Rule", "body": "Every node type carries an assigned botanical/functional tone with distinct header and badge styling.", "section": "colors" },
-      { "name": "The Monospace Expression Rule", "body": "All expressions, endpoints, and code blocks strictly render in JetBrains Mono.", "section": "typography" },
-      { "name": "The Flat-At-Rest Rule", "body": "Nodes and panels remain flat and border-defined at rest, elevating only upon selection.", "section": "elevation" }
+      {
+        "name": "The Single Primary Transit Rule",
+        "body": "Sky-Cobalt (`#0284C7`) is reserved for the single primary `Jalankan` action button, active rail selection, and live execution flow; secondary toolbar actions stay outlined in white surface pills.",
+        "section": "colors"
+      },
+      {
+        "name": "The Route Ribbon Rule",
+        "body": "Every Node card displays its category route color exclusively in a solid header ribbon with white text and step index badge (`01`), keeping the card body pure white (`#FFFFFF`) for maximum text legibility.",
+        "section": "colors"
+      },
+      {
+        "name": "The Monospace Technical Boundary Rule",
+        "body": "Only technical artifacts—Node IDs, expressions, URLs, code snippets, JSON payloads, timestamps, and numeric counters—render in `JetBrains Mono` with `tabular-nums`; all human-readable titles, hints, and status labels stay in `Manrope`.",
+        "section": "typography"
+      },
+      {
+        "name": "The Crisp Border & Motion-State Rule",
+        "body": "Static panels remain flat with `1px` borders; shadows and animated rings appear only on floating canvas stations, primary action emphasis, and live `running`/`waiting`/`error` states—and all continuous animations disable cleanly under `prefers-reduced-motion: reduce`.",
+        "section": "elevation"
+      }
     ],
     "dos": [
-      "Do use JetBrains Mono for all parameters containing expressions or JSON payloads.",
-      "Do preserve immediate blur-commit behavior on text and JSON input fields.",
-      "Do maintain the 3-column layout rhythm across desktop viewports."
+      "Do keep `Manrope` for all human-facing prose, friendly node labels, and UI controls, and `JetBrains Mono` (`tabular-nums`) strictly for Node IDs, expressions, URLs, code, JSON, timestamps, and counters.",
+      "Do preserve the single primary sky-cobalt (`#0284C7`) `Jalankan` CTA hierarchy and outline pill treatment for secondary toolbar actions.",
+      "Do maintain identical CSS tokens, `TONE_CLASSES`, motion keyframes, and `prefers-reduced-motion` rules across both `editor/` and `editor-svelte/`.",
+      "Do stage item inspection with `\"Ringkasan Mudah\"` key-value cards before `\"JSON Teknis\"` raw payloads, and preserve `onBlur` parameter commits."
     ],
     "donts": [
-      "Don't introduce heavy component kits or gradients that clash with the editorial canvas aesthetic.",
-      "Don't render un-prefixed class names in custom components.",
-      "Don't bypass the Zod schema validation contract when updating node parameters."
+      "Don't introduce dark canvas themes, decorative gradients, or marketing/landing chrome that compete with the porcelain Daylight Transit workspace.",
+      "Don't move category route colors out of the `AlurNode` header ribbon onto the entire card background, which reduces summary legibility.",
+      "Don't import code or types from `engine/` or `engine-py/` into either editor (ADR 0001), or add external icon runtime dependencies to `editor-svelte/` beyond the verified 37-icon Lucide subset."
     ]
   }
 }

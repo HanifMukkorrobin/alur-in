@@ -1,193 +1,140 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef } from 'react';
 import { Icon } from '@iconify/react';
-import { CATALOG, CATEGORIES, NODE_TYPES, TONE_CLASSES, type NodeType } from './catalog.ts';
+import { CATALOG, CATEGORIES, CATEGORY_META, NODE_TYPES, TONE_CLASSES, type NodeType } from './catalog.ts';
 
-// Record lengkap: menambah NodeType baru di catalog.ts memaksa deskripsinya ditulis di sini juga.
 const NODE_HELP: Record<NodeType, string> = {
-  manualTrigger: 'Mulai dari tombol Jalankan. Item awal diambil dari Input Run (JSON atau form).',
-  webhookTrigger: 'Mulai saat engine menerima request di /webhook/<id-workflow>.',
-  scheduleTrigger: 'Mulai otomatis sesuai jadwal cron, selama engine menyala.',
-  httpRequest: 'Memanggil URL sekali per Item. Respons array JSON dipecah jadi banyak Item.',
-  code: 'Menjalankan JavaScript sekali untuk semua Item (variabel items); wajib return array objek.',
-  llm: 'Memanggil model bahasa lewat Provider; hasilnya ditambahkan ke field Item.',
-  agent: 'Model bahasa yang boleh memanggil Tool (HTTP, Sub-Workflow, atau Knowledge) berulang kali sampai selesai.',
-  executeWorkflow: 'Menjalankan Workflow lain di dalam engine (mode batch atau perItem) dan meneruskan hasilnya.',
-  knowledge: 'Mencari (search), menyimpan (upsert), atau menghapus (delete) dokumen Markdown pada Koleksi Knowledge.',
-  if: 'Memisahkan Item ke Output true atau false berdasarkan kondisi.',
-  merge: 'Satu-satunya Node yang boleh punya banyak Connection masuk; menggabungkan cabang.',
-  approval: 'Menghentikan Execution sampai tiap Item disetujui atau ditolak.',
-  result: 'Menandai Item mana yang menjadi hasil Execution dan respons webhook.',
+  manualTrigger: 'Mulai dari tombol Jalankan. Data awal diisi lewat formulir atau JSON.',
+  webhookTrigger: 'Mulai otomatis saat aplikasi lain mengirim data ke /webhook/<id-workflow>.',
+  scheduleTrigger: 'Mulai otomatis sesuai jadwal rutin (cron), selama engine aktif.',
+  httpRequest: 'Menghubungi URL layanan web lain untuk mengambil atau mengirim data.',
+  code: 'Menjalankan skrip JavaScript kustom untuk mengolah seluruh data sekaligus.',
+  llm: 'Meminta model AI membaca, merangkum, atau menilai setiap data yang masuk.',
+  agent: 'Asisten AI yang bisa memanggil alat bantu (API, sub-alur, atau dokumen) berulang kali.',
+  executeWorkflow: 'Memanggil alur kerja lain di dalam engine dan meneruskan hasilnya.',
+  knowledge: 'Mencari, menyimpan, atau menghapus catatan Markdown pada Koleksi Knowledge.',
+  if: 'Memisahkan aliran data ke jalur "Ya" (true) atau "Tidak" (false) sesuai aturan.',
+  merge: 'Menyatukan kembali beberapa cabang jalur yang terpisah menjadi satu aliran.',
+  approval: 'Menghentikan alur sementara sampai manusia menyetujui atau menolak tiap data.',
+  result: 'Menandai data yang tiba di titik ini sebagai hasil akhir alur kerja.',
 };
 
-function Section({ icon, title, children }: { icon: string; title: string; children: ReactNode }) {
-  return (
-    <section className="border-t border-border pt-4 first:border-t-0 first:pt-0">
-      <h3 className="mb-2 flex items-center gap-2 text-[13px] font-bold text-ink">
-        <Icon icon={icon} className="size-4 text-pine-800" />
-        {title}
-      </h3>
-      <div className="space-y-2 text-[13px] leading-relaxed text-ink-muted">{children}</div>
-    </section>
-  );
-}
-
-const Code = ({ children }: { children: ReactNode }) => (
-  <code className="rounded bg-canvas px-1 py-0.5 font-mono text-[12px] text-ink">{children}</code>
-);
-
-/** Popup panduan memakai alur-in. Memakai <dialog> bawaan: Esc, fokus, dan backdrop ditangani browser. */
 export function GuideDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    if (!open && dialog.open) dialog.close();
+    const el = ref.current;
+    if (!el) return;
+    if (open && !el.open) el.showModal();
+    if (!open && el.open) el.close();
   }, [open]);
 
   return (
     <dialog
       ref={ref}
       onClose={onClose}
-      // Klik di area backdrop (di luar kotak konten) menutup popup.
-      onClick={(e) => e.target === e.currentTarget && onClose()}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       aria-labelledby="guide-title"
-      className="m-auto w-[min(720px,calc(100vw-2rem))] max-h-[min(85vh,820px)] overflow-hidden rounded-[8px] border border-border bg-surface p-0 text-ink shadow-2xl backdrop:bg-pine-950/45"
+      className="m-auto w-[min(760px,calc(100vw-2rem))] max-h-[min(86vh,840px)] overflow-hidden rounded-[14px] border border-border bg-surface p-0 text-ink shadow-2xl backdrop:bg-pine-950/45"
     >
-      <div className="flex max-h-[min(85vh,820px)] flex-col">
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <span className="flex size-7 items-center justify-center rounded-[5px] bg-pine-900 text-pine-100">
+      <div className="flex max-h-[min(86vh,840px)] flex-col">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4">
+          <div className="flex items-center gap-3">
+            <span className="flex size-9 items-center justify-center rounded-[10px] bg-transit text-white">
               <Icon icon="lucide:book-open" className="size-4" />
             </span>
             <div>
-              <h2 id="guide-title" className="text-[15px] font-bold text-ink">
-                Panduan alur-in
+              <h2 id="guide-title" className="text-[16px] font-extrabold text-ink">
+                Panduan Singkat alur-in
               </h2>
-              <p className="text-[12px] text-ink-muted">Merakit Workflow, menjalankannya, dan membaca Execution.</p>
+              <p className="text-[12px] text-ink-muted">Cara menyusun alur kerja, menghubungkan langkah, dan membaca hasilnya.</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup panduan"
-            className="rounded-[5px] p-1.5 text-ink-muted hover:bg-canvas hover:text-ink"
+            className="rounded-[8px] p-1.5 text-ink-muted hover:bg-canvas hover:text-ink"
           >
             <Icon icon="lucide:x" className="size-4" />
           </button>
         </header>
 
-        <div className="space-y-4 overflow-y-auto px-5 py-4">
-          <Section icon="lucide:rocket" title="Mulai cepat">
-            <ol className="list-decimal space-y-1.5 pl-5 marker:font-semibold marker:text-ink">
+        <div className="space-y-5 overflow-y-auto px-5 py-4">
+          <section className="pt-0">
+            <h3 className="mb-2 flex items-center gap-2 text-[14px] font-bold text-ink">
+              <Icon icon="lucide:rocket" className="size-4 text-transit" />
+              4 Langkah Mudah Memulai
+            </h3>
+            <ol className="list-decimal space-y-2 pl-5 text-[13px] leading-relaxed text-ink-muted marker:font-bold marker:text-transit">
               <li>
-                Klik <b className="text-ink">Baru</b> di sidebar, isi id (huruf, angka, <Code>_</Code>, <Code>-</Code>), lalu{' '}
-                <b className="text-ink">Buat Workflow</b>. Workflow baru sudah berisi Manual Trigger <Code>mulai</Code>.
+                Pilih alur kerja di panel kiri atau klik <b className="text-ink">Buat Baru</b>. Alur baru otomatis diawali langkah{' '}
+                <b className="text-ink">Mulai Manual</b> (<code className="rounded bg-canvas px-1 font-mono text-[12px] text-ink">mulai</code>).
               </li>
               <li>
-                Tambah Node dari bagian <b className="text-ink">Tambah Node</b> di sidebar.
+                Klik blok langkah di bagian <b className="text-ink">Tambah Langkah ke Peta</b>, lalu tarik garis dari titik kanan kartu ke titik kiri kartu tujuan.
               </li>
               <li>
-                Tarik Connection dari titik Output di sisi kanan Node ke Node tujuan. If punya Output <Code>true</Code>/
-                <Code>false</Code>, Approval punya <Code>approved</Code>/<Code>rejected</Code>.
-              </li>
-              <li>Klik Node untuk mengedit parameternya di panel kanan. Nilai teks dipakai saat kamu keluar dari field.</li>
-              <li>
-                Klik area kosong kanvas untuk membuka <b className="text-ink">Inspektor Workflow</b>, isi{' '}
-                <b className="text-ink">Input Run</b>, lalu klik <b className="text-ink">Jalankan</b>. Workflow selalu disimpan
-                dulu; jika tidak valid, Node atau Connection yang bermasalah ditandai merah dan tidak dijalankan.
+                Klik salah satu kartu untuk mengisi pengaturannya di panel kanan. Perubahan teks otomatis tersimpan begitu Anda selesai mengetik dan klik di luar kolom.
               </li>
               <li>
-                Setiap Node menampilkan status dan jumlah Item. Klik Node untuk melihat Item masuk/keluar. Execution lama bisa
-                dibuka lagi dari <b className="text-ink">Riwayat Execution</b>.
+                Klik area kosong peta untuk membuka <b className="text-ink">Ringkasan Alur</b>, isi data awal bila perlu, lalu klik{' '}
+                <b className="text-ink">Jalankan</b>. Status tiap langkah dan hasilnya langsung terlihat di peta maupun panel kanan.
               </li>
             </ol>
-          </Section>
+          </section>
 
-          <Section icon="lucide:shapes" title="Jenis Node">
-            <div className="grid gap-3 sm:grid-cols-3">
+          <section className="border-t border-border pt-4">
+            <h3 className="mb-2.5 flex items-center gap-2 text-[14px] font-bold text-ink">
+              <Icon icon="lucide:shapes" className="size-4 text-transit" />
+              Mengenal Jenis Langkah (Node)
+            </h3>
+            <div className="grid gap-4 text-[13px] leading-relaxed text-ink-muted sm:grid-cols-3">
               {CATEGORIES.map((category) => (
-                <div key={category}>
-                  <h4 className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-ink-muted">{category}</h4>
-                  <ul className="space-y-2">
+                <div key={category} className="rounded-[10px] border border-border bg-surface-subtle p-3">
+                  <h4 className="mb-2 text-[12px] font-extrabold text-ink">{CATEGORY_META[category].title}</h4>
+                  <ul className="space-y-2.5">
                     {NODE_TYPES.filter((type) => CATALOG[type].category === category).map((type) => (
                       <li key={type}>
-                        <div className="flex items-center gap-1.5 text-[12px] font-semibold text-ink">
-                          <span className={`size-2 shrink-0 rounded-[2px] ${TONE_CLASSES[CATALOG[type].tone].dot}`} />
+                        <div className="flex items-center gap-1.5 text-[12px] font-bold text-ink">
+                          <span className={`size-2.5 shrink-0 rounded-full ${TONE_CLASSES[CATALOG[type].tone].dot}`} />
                           <Icon icon={CATALOG[type].icon} className="size-3.5 shrink-0" />
-                          {CATALOG[type].label}
+                          <span>{CATALOG[type].friendlyLabel}</span>
                         </div>
-                        <p className="mt-0.5 text-[12px] leading-snug">{NODE_HELP[type]}</p>
+                        <p className="mt-0.5 text-[11px] leading-snug text-ink-muted">{NODE_HELP[type]}</p>
                       </li>
                     ))}
                   </ul>
                 </div>
               ))}
             </div>
-          </Section>
+          </section>
 
-          <Section icon="lucide:braces" title="Expression">
-            <p>
-              Parameter teks bisa membaca field dari Item yang sedang diproses dengan <Code>{'{{ json.field }}'}</Code>.
+          <section className="border-t border-border pt-4">
+            <h3 className="mb-2 flex items-center gap-2 text-[14px] font-bold text-ink">
+              <Icon icon="lucide:braces" className="size-4 text-transit" />
+              Mengambil Nilai Data Sebelumnya (Expression)
+            </h3>
+            <p className="text-[13px] leading-relaxed text-ink-muted">
+              Di dalam kolom teks atau prompt AI, Anda dapat menyisipkan nilai dari langkah sebelumnya menggunakan tanda{' '}
+              <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-ink">{'{{ json.nama_field }}'}</code>{' '}
+              (misalnya <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-ink">{'{{ json.pesan }}'}</code> atau{' '}
+              <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-ink">{'{{ json.user.name }}'}</code>).
             </p>
-            <ul className="list-disc space-y-1 pl-5">
-              <li>
-                Field bertingkat: <Code>{'{{ json.user.name }}'}</Code>; elemen array: <Code>{'{{ json.tags.0 }}'}</Code>; key
-                dengan tanda hubung: <Code>{'{{ json.headers.x-signature }}'}</Code>.
-              </li>
-              <li>
-                Jika seluruh parameter hanya satu Expression, tipe aslinya dipertahankan (angka tetap angka, objek tetap objek).
-              </li>
-              <li>
-                Bukan JavaScript dan bukan <Code>$json</Code>. Expression tidak bisa membaca Item milik Node lain; gabungkan
-                dulu dengan Merge atau olah dengan Code.
-              </li>
-            </ul>
-          </Section>
+          </section>
 
-          <Section icon="lucide:ruler" title="Aturan Workflow">
-            <ul className="list-disc space-y-1 pl-5">
-              <li>Tepat satu Trigger (Manual, Webhook, atau Schedule), tanpa Connection masuk.</li>
-              <li>Setiap Node hanya boleh punya satu Connection masuk, kecuali Merge.</li>
-              <li>Connection tidak boleh membentuk putaran (cycle). Paling banyak satu Result.</li>
-              <li>
-                LLM dan Agent dengan output <Code>json</Code> wajib diisi JSON Schema.
-              </li>
-              <li>
-                Node yang tidak menerima Item berstatus <b className="text-ink">skipped</b>, dan status ini menurun ke Node di
-                bawahnya.
-              </li>
-            </ul>
-          </Section>
-
-          <Section icon="lucide:user-check" title="Approval, Webhook, dan Schedule">
-            <ul className="list-disc space-y-1 pl-5">
-              <li>
-                Saat sampai di Approval, Execution berstatus <b className="text-ink">waiting</b>. Pilih Setujui/Tolak untuk
-                tiap Item di panel atas, lalu klik <b className="text-ink">Kirim keputusan &amp; lanjutkan</b>.
-              </li>
-              <li>
-                Webhook: kirim request ke engine di <Code>/webhook/&lt;id-workflow&gt;</Code>. Item berisi{' '}
-                <Code>method</Code>, <Code>headers</Code>, <Code>query</Code>, dan <Code>body</Code>; respons berisi output
-                Execution.
-              </li>
-              <li>
-                Schedule: isi cron 5 atau 6 bagian, mis. <Code>0 9 * * 1-5</Code> = 09.00 hari kerja. Jadwal yang terlewat
-                saat engine mati tidak disusul.
-              </li>
-            </ul>
-          </Section>
-
-          <Section icon="lucide:key-round" title="Credential (.env Workflow)">
-            <p>
-              Isi parameter Credential dengan <b className="text-ink">nama key</b>, mis. <Code>OPENAI_API_KEY</Code>. Simpan
-              nilainya di <Code>workflows/.env</Code> (untuk dipakai bersama semua Workflow) atau{' '}
-              <Code>workflows/&lt;id&gt;.env</Code> (khusus satu Workflow). Perubahan berlaku langsung{' '}
-              <b className="text-ink">tanpa restart engine</b> dan terisolasi dari <Code>engine/.env</Code>. Jangan pernah menulis
-              API key mentah di dalam Workflow.
+          <section className="border-t border-border pt-4">
+            <h3 className="mb-2 flex items-center gap-2 text-[14px] font-bold text-ink">
+              <Icon icon="lucide:key-round" className="size-4 text-transit" />
+              Keamanan Kunci API (Credential)
+            </h3>
+            <p className="text-[13px] leading-relaxed text-ink-muted">
+              Jangan menuliskan API key secara langsung di alur kerja. Tulis nama kuncinya saja (mis.{' '}
+              <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-ink">OPENAI_API_KEY</code>) lalu simpan nilainya di file{' '}
+              <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-ink">workflows/.env</code>.
             </p>
-          </Section>
+          </section>
         </div>
       </div>
     </dialog>

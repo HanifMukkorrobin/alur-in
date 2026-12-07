@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Handle, Position, type NodeProps } from '@xyflow/svelte';
-  import { CATALOG, TONE_CLASSES, summarizeParams } from '../catalog.ts';
+  import { CATALOG, TONE_CLASSES, humanizeNodeId, plainSummary } from '../catalog.ts';
   import { getCanvasView, type FlowNode } from '../canvas-context.ts';
   import Icon from './Icon.svelte';
 
@@ -15,19 +15,25 @@
   const hasError = $derived(view.errorNodes.has(id));
   const isSkipped = $derived(run?.status === 'skipped');
   const isRunning = $derived(run?.status === 'running');
-  const summary = $derived(summarizeParams(data.type, data.params, view.workflowId ?? undefined));
+  const isWaiting = $derived(run?.status === 'waiting');
+  const isSuccess = $derived(run?.status === 'success');
+  const stepNum = $derived(view.stepIndexMap.get(id));
+  const friendlyTitle = $derived(humanizeNodeId(id));
+  const summaryText = $derived(plainSummary(data.type, data.params, view.workflowId ?? undefined));
   const multiOutput = $derived(spec.outputs.length > 1);
 
-  const borderClass = $derived(
+  const cardShellClass = $derived(
     hasError
-      ? 'border-2 border-fail bg-[#FEF2F2] shadow-[0_3px_10px_rgba(220,38,38,0.14)]'
+      ? 'border-2 border-fail bg-[#FEF2F2] shadow-[0_6px_18px_rgba(220,38,38,0.16)]'
       : isRunning
-        ? 'border-2 border-coral bg-[#FFF7F5] shadow-[0_3px_12px_rgba(200,75,49,0.18)]'
-        : selected
-          ? 'border-2 border-pine-900 bg-surface shadow-[0_4px_12px_rgba(27,59,47,0.14)]'
-          : isSkipped
-            ? 'border border-dashed border-[#64748B] bg-[#F8FAFC] shadow-[0_1px_2px_rgba(22,36,29,0.04)]'
-            : 'border border-border-strong bg-surface shadow-[0_1px_3px_rgba(22,36,29,0.06)] hover:border-pine-700',
+        ? 'border-2 border-transit bg-surface animate-running-ring'
+        : isWaiting
+          ? 'border-2 border-[#0F766E] bg-surface animate-waiting-ring'
+          : selected
+            ? `border-2 border-transit bg-surface shadow-[0_10px_24px_rgba(2,132,199,0.16)] ring-4 ${tone.ring}`
+            : isSkipped
+              ? 'border-2 border-dashed border-border-strong bg-surface-subtle/90 opacity-80 shadow-none'
+              : 'border border-border-strong bg-surface shadow-[0_4px_14px_rgba(15,23,42,0.06)] hover:border-transit hover:shadow-[0_10px_24px_rgba(2,132,199,0.12)]',
   );
 
   const headerClass = $derived(
@@ -35,49 +41,61 @@
   );
 </script>
 
-<div class="alur-node relative min-w-[216px] max-w-[256px] rounded-[6px] transition-[border-color,box-shadow,background-color] duration-200 ease-out {borderClass}">
-  <div class="flex items-center justify-between gap-2 rounded-t-[5px] border-b px-2.5 py-1.5 text-[11px] font-semibold tracking-wide {headerClass}">
-    <span class="flex items-center gap-1.5 truncate">
+<div class="alur-node animate-node-enter relative min-w-[236px] max-w-[276px] rounded-[14px] transition-[border-color,box-shadow,background-color,opacity] duration-200 ease-out {cardShellClass}">
+  <div class="flex items-center justify-between gap-2 rounded-t-[12px] border-b px-3 py-2 text-[12px] font-bold {headerClass}">
+    <span class="flex min-w-0 items-center gap-1.5">
       <Icon icon={spec.icon} class="size-3.5 shrink-0" />
-      <span class="truncate">{spec.label}</span>
+      <span class="truncate">{spec.friendlyLabel}</span>
     </span>
-    <span class="font-mono text-[10px] uppercase">
-      {multiOutput ? spec.outputs.join('/') : (spec.outputs[0] ?? 'akhir')}
-    </span>
+    {#if stepNum !== undefined}
+      <span class="shrink-0 rounded-full bg-black/20 px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums">
+        {String(stepNum).padStart(2, '0')}
+      </span>
+    {/if}
   </div>
 
-  <div class="relative px-3 py-2.5 {multiOutput ? 'min-h-[58px] pr-14' : ''}">
+  <div class="alur-node-surface relative px-3.5 py-3 {multiOutput ? 'min-h-[68px] pr-24' : ''}">
     {#if !spec.trigger}
       <Handle type="target" position={Position.Left} style="top: 50%;" />
     {/if}
 
     <div class="flex items-center justify-between gap-2">
-      <span class="truncate font-mono text-[13px] font-semibold {isSkipped ? 'text-[#334155]' : 'text-ink'}">{id}</span>
+      <span class="truncate text-[14px] font-extrabold {isSkipped ? 'text-[#475569]' : 'text-ink'}">{friendlyTitle}</span>
       {#if hasError}
-        <Icon icon="lucide:circle-exclamation-point" class="size-4 shrink-0 text-fail" />
+        <span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#FEE2E2] px-1.5 py-0.5 text-[10px] font-bold text-fail">
+          <Icon icon="lucide:circle-exclamation-point" class="size-3" />
+          Periksa
+        </span>
+      {:else}
+        <span class="shrink-0 rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted ring-1 ring-border">
+          {id}
+        </span>
       {/if}
     </div>
+
     <p
-      class="mt-1 truncate {summary.mono ? 'font-mono text-[11px]' : 'font-sans text-[12px]'} {isSkipped ? 'text-[#475569]' : 'text-ink-muted'}"
+      class="mt-1.5 line-clamp-2 text-[12px] leading-snug {isSkipped ? 'text-[#64748B]' : 'text-ink-muted'}"
+      title={summaryText}
     >
-      {summary.text}
+      {summaryText}
     </p>
 
     {#each spec.outputs as outputName, index (outputName)}
       {@const top =
         spec.outputs.length === 1
           ? '50%'
-          : `${28 + index * (44 / Math.max(1, spec.outputs.length - 1))}%`}
+          : `${30 + index * (42 / Math.max(1, spec.outputs.length - 1))}%`}
+      {@const label = spec.outputLabels?.[outputName] ?? outputName}
       {#if multiOutput}
         <span
           style="top: {top};"
-          class="pointer-events-none absolute right-3 -translate-y-1/2 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold {outputName === 'true' || outputName === 'approved'
-            ? 'bg-[#DCFCE7] text-[#166534]'
+          class="pointer-events-none absolute right-3 -translate-y-1/2 rounded-full border px-2 py-0.5 text-[10px] font-bold {outputName === 'true' || outputName === 'approved'
+            ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#15803D]'
             : outputName === 'rejected'
-              ? 'bg-[#FEE2E2] text-[#991B1B]'
-              : 'bg-[#E2E8F0] text-[#334155]'}"
+              ? 'border-[#FECACA] bg-[#FEE2E2] text-[#B91C1C]'
+              : 'border-border bg-surface-subtle text-ink-muted'}"
         >
-          {outputName}
+          {label}
         </span>
       {/if}
       <Handle id={outputName} type="source" position={Position.Right} style="top: {top};" />
@@ -85,36 +103,46 @@
   </div>
 
   {#if run}
-    <div class="flex items-center justify-between gap-2 rounded-b-[5px] border-t border-border/80 bg-surface-subtle/70 px-3 py-1.5 font-mono text-[11px] tabular-nums">
-      {#if run.status === 'running'}
-        <span class="inline-flex items-center gap-1 font-medium text-[#9A3412]">
-          <Icon icon="lucide:loader-circle" class="size-3.5 animate-spin" />
-          running
-        </span>
-      {:else if run.status === 'success'}
-        <span class="inline-flex items-center gap-1 font-medium text-ok">
-          <Icon icon="lucide:circle-check" class="size-3.5" />
-          success
-        </span>
-      {:else if run.status === 'failed'}
-        <span class="inline-flex items-center gap-1 font-medium text-fail">
-          <Icon icon="lucide:circle-x" class="size-3.5" />
-          failed
-        </span>
-      {:else if run.status === 'waiting'}
-        <span class="inline-flex items-center gap-1 font-medium text-[#0F766E]">
-          <Icon icon="lucide:user-check" class="size-3.5" />
-          waiting
-        </span>
-      {:else if run.status === 'skipped'}
-        <span class="inline-flex items-center gap-1 font-medium text-[#475569]">
-          <Icon icon="lucide:circle-slash" class="size-3.5" />
-          skipped
-        </span>
+    <div class="relative overflow-hidden rounded-b-[12px] border-t border-border bg-surface-subtle px-3.5 py-2 text-[11px] tabular-nums">
+      {#if isRunning}
+        <div class="animate-progress-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-transit/15 to-transparent"></div>
       {/if}
-      <span class={isSkipped ? 'text-[#475569]' : 'text-ink-muted'}>
-        {run.status === 'success' ? `${run.input.length} → ${outCount} item` : `${run.input.length} item`}
-      </span>
+      <div class="relative flex items-center justify-between gap-2">
+        {#if isRunning}
+          <span class="inline-flex items-center gap-1.5 font-bold text-transit">
+            <Icon icon="lucide:loader-circle" class="size-3.5 animate-spin" />
+            Sedang berjalan…
+          </span>
+        {:else if isSuccess}
+          <span class="inline-flex items-center gap-1.5 font-bold text-ok">
+            <Icon icon="lucide:circle-check" class="size-3.5" />
+            Selesai
+          </span>
+        {:else if run.status === 'failed'}
+          <span class="inline-flex items-center gap-1.5 font-bold text-fail">
+            <Icon icon="lucide:circle-x" class="size-3.5" />
+            Gagal
+          </span>
+        {:else if isWaiting}
+          <span class="inline-flex items-center gap-1.5 font-bold text-[#0F766E]">
+            <Icon icon="lucide:user-check" class="size-3.5" />
+            Menunggu Anda
+          </span>
+        {:else if isSkipped}
+          <span class="inline-flex items-center gap-1.5 font-semibold text-[#64748B]">
+            <Icon icon="lucide:circle-slash" class="size-3.5" />
+            Dilewati
+          </span>
+        {/if}
+
+        <span class="rounded-full bg-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-muted ring-1 ring-border">
+          {#if isSuccess}
+            {run.input.length} → {outCount} data
+          {:else}
+            {run.input.length} data
+          {/if}
+        </span>
+      </div>
     </div>
   {/if}
 </div>

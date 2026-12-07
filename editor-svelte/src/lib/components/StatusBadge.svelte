@@ -7,18 +7,44 @@
 
   let { status }: Props = $props();
 
-  const styleMap = {
-    waiting: 'bg-[#CCFBF1] text-[#115E59] border-[#99F6E4]',
-    success: 'bg-[#DCFCE7] text-[#166534] border-[#BBF7D0]',
-    failed: 'bg-[#FEE2E2] text-[#991B1B] border-[#FECACA]',
-    skipped: 'bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]',
-    running: 'bg-[#FFEDD5] text-[#9A3412] border-[#FED7AA]',
+  const meta = {
+    waiting: {
+      cls: 'bg-[#CCFBF1] text-[#0F766E] border-[#99F6E4]',
+      label: 'Menunggu Persetujuan',
+    },
+    success: {
+      cls: 'bg-[#DCFCE7] text-[#15803D] border-[#BBF7D0]',
+      label: 'Selesai',
+    },
+    failed: {
+      cls: 'bg-[#FEE2E2] text-[#B91C1C] border-[#FECACA]',
+      label: 'Gagal',
+    },
+    skipped: {
+      cls: 'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]',
+      label: 'Dilewati',
+    },
+    running: {
+      cls: 'bg-[#E0F2FE] text-[#0369A1] border-[#BAE6FD]',
+      label: 'Berjalan…',
+    },
   } as const;
 </script>
 
-<span class="inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] font-semibold {styleMap[status]}">
+<span
+  title={`Status teknis: ${status}`}
+  class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold {meta[status].cls}"
+>
   {#if status === 'running'}
     <Icon icon="lucide:loader-circle" class="size-3 animate-spin" />
+  {:else if status === 'success'}
+    <Icon icon="lucide:circle-check" class="size-3" />
+  {:else if status === 'failed'}
+    <Icon icon="lucide:circle-x" class="size-3" />
+  {:else if status === 'waiting'}
+    <Icon icon="lucide:user-check" class="size-3" />
+  {:else}
+    <Icon icon="lucide:circle-slash" class="size-3" />
   {/if}
-  {status}
+  <span>{meta[status].label}</span>
 </span>

@@ -33,20 +33,23 @@
   }
 
   function toggleClass(active: boolean, tone: 'ok' | 'fail') {
-    return `inline-flex items-center gap-1 rounded-[4px] border px-2 py-1 text-[11px] font-semibold transition-colors ${
+    return `inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-all active:scale-[0.97] ${
       active
         ? tone === 'ok'
-          ? 'border-ok bg-ok text-white'
-          : 'border-fail bg-fail text-white'
-        : 'border-border-strong bg-surface text-ink hover:border-pine-700'
+          ? 'border-ok bg-ok text-white shadow-xs'
+          : 'border-fail bg-fail text-white shadow-xs'
+        : 'border-border-strong bg-surface text-ink hover:border-transit'
     }`;
   }
 </script>
 
-<div class="space-y-3 rounded-[6px] border border-[#99F6E4] bg-[#F0FDFA] p-3">
-  <div class="flex items-center justify-between gap-2">
-    <span class="text-[12px] font-semibold text-[#115E59]">Menunggu keputusan · {run.input.length} Item</span>
-    <div class="flex gap-1">
+<div class="animate-panel-enter space-y-3 rounded-[12px] border border-[#99F6E4] bg-[#F0FDFA] p-3.5">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-1.5 text-[12px] font-bold text-[#0F766E]">
+      <Icon icon="lucide:user-check" class="size-4" />
+      <span>Perlu Keputusan Anda · {run.input.length} data</span>
+    </div>
+    <div class="flex gap-1.5">
       <button type="button" onclick={() => (choice = run.input.map(() => 'approved'))} class={toggleClass(false, 'ok')}>
         Setujui semua
       </button>
@@ -56,12 +59,12 @@
     </div>
   </div>
 
-  <ul class="space-y-2">
+  <ul class="space-y-2.5">
     {#each run.input as item, i (i)}
-      <li class="rounded-[5px] border border-border bg-surface p-2.5">
-        <div class="flex items-start justify-between gap-2">
-          <span class="font-mono text-[11px] font-semibold text-ink-muted">Item {i}</span>
-          <div class="flex shrink-0 gap-1">
+      <li class="rounded-[10px] border border-border bg-surface p-3 shadow-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-bold text-ink-muted">Data #{i + 1}</span>
+          <div class="flex shrink-0 gap-1.5">
             <button
               type="button"
               onclick={() => pick(i, 'approved')}
@@ -81,13 +84,16 @@
           </div>
         </div>
         {#if run.meta?.messages?.[i]}
-          <p class="mt-1.5 text-[13px] text-ink">{run.meta.messages[i]}</p>
+          <p class="mt-2 rounded-[8px] bg-[#F0FDFA] px-2.5 py-2 text-[13px] font-medium text-ink">{run.meta.messages[i]}</p>
         {/if}
-        <pre class="mt-1.5 max-h-32 overflow-auto rounded bg-canvas p-2 font-mono text-[11px] text-ink">{JSON.stringify(
-            item,
-            null,
-            2,
-          )}</pre>
+        <dl class="mt-2 space-y-1 text-[12px]">
+          {#each Object.entries(item).slice(0, 4) as [k, v] (k)}
+            <div class="flex items-baseline justify-between gap-2 rounded bg-surface-subtle px-2 py-1">
+              <dt class="shrink-0 font-semibold text-ink-muted">{k}</dt>
+              <dd class="truncate text-ink">{typeof v === 'string' ? v : JSON.stringify(v)}</dd>
+            </div>
+          {/each}
+        </dl>
       </li>
     {/each}
   </ul>
@@ -96,9 +102,9 @@
     type="button"
     onclick={submit}
     disabled={!ready || sending}
-    class="inline-flex w-full items-center justify-center gap-1.5 rounded-[5px] bg-coral px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-coral-hover disabled:opacity-50"
+    class="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] bg-transit px-3 py-2 text-[13px] font-bold text-white shadow-xs transition-all hover:bg-transit-hover active:scale-[0.98] disabled:opacity-50"
   >
     <Icon icon={sending ? 'lucide:loader-circle' : 'lucide:send'} class="size-3.5 {sending ? 'animate-spin' : ''}" />
-    {ready ? 'Kirim keputusan & lanjutkan' : `Putuskan semua Item (${decidedCount}/${run.input.length})`}
+    {ready ? 'Kirim Keputusan & Lanjutkan Alur' : `Pilih keputusan untuk semua data (${decidedCount}/${run.input.length})`}
   </button>
 </div>

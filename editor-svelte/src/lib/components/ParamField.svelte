@@ -62,28 +62,33 @@
   const credentialHint = $derived.by(() => {
     if (field.kind !== 'credential') return undefined;
     return credentials.length > 0
-      ? `Tersedia (${credentials.length}): ${credentials.map((c) => (c.scope === 'workflow' ? `${c.name}*` : c.name)).join(', ')}`
-      : `Simpan key di workflows/${workflowId}.env atau workflows/.env (tanpa restart engine)`;
+      ? `Kunci tersedia (${credentials.length}): ${credentials.map((c) => (c.scope === 'workflow' ? `${c.name}*` : c.name)).join(', ')}`
+      : `Simpan kunci rahasia di workflows/${workflowId}.env atau workflows/.env (langsung aktif tanpa restart)`;
   });
 
   const inputClass =
-    'mt-1 w-full rounded-[5px] border border-border-strong bg-surface-subtle px-2.5 py-1.5 text-[13px] text-ink transition-colors focus:border-pine-800 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-pine-800/30';
+    'mt-1.5 w-full rounded-[8px] border border-border-strong bg-surface-subtle px-3 py-2 text-[13px] text-ink transition-all focus:border-transit focus:bg-surface focus:outline-none focus:ring-2 focus:ring-transit/25';
 </script>
 
 <label class="block">
-  <span class="text-[12px] font-semibold text-ink">{field.label}</span>
+  <span class="flex items-center justify-between gap-2 text-[12px] font-bold text-ink">
+    <span>{field.label}</span>
+    {#if field.optional}
+      <span class="rounded-full bg-surface-subtle px-2 py-0.5 text-[10px] font-semibold text-ink-muted">Opsional</span>
+    {/if}
+  </span>
   {#if field.kind === 'select'}
     <select value={String(value ?? '')} onchange={(e) => commit(e.currentTarget.value)} class={inputClass}>
       {#each field.options ?? [] as opt (opt)}
-        <option value={opt}>{opt}</option>
+        <option value={opt}>{opt === '' ? '— Bawaan —' : opt}</option>
       {/each}
     </select>
   {:else if field.kind === 'workflow'}
     <select value={String(value ?? '')} onchange={(e) => commit(e.currentTarget.value)} class="{inputClass} font-mono text-[12px]">
-      <option value="">— Pilih Workflow —</option>
+      <option value="">— Pilih Alur Kerja Target —</option>
       {#each workflows as w (w.id)}
         <option value={w.id}>
-          {w.name ? `${w.id} — ${w.name}` : w.id}{w.id === workflowId ? ' (workflow ini)' : ''}
+          {w.name ? `${w.id} — ${w.name}` : w.id}{w.id === workflowId ? ' (alur ini)' : ''}
         </option>
       {/each}
     </select>
@@ -97,7 +102,7 @@
         focused = false;
         commit(text);
       }}
-      placeholder="pilih atau tulis id koleksi"
+      placeholder="Pilih atau tulis ID koleksi dokumen"
       class="{inputClass} font-mono text-[12px]"
     />
     <datalist id={listId}>
@@ -165,12 +170,12 @@
     ></textarea>
   {/if}
   {#if invalidJson}
-    <small class="mt-1 block text-[11px] font-medium text-fail">Format JSON belum valid.</small>
+    <small class="mt-1 block text-[11px] font-semibold text-fail">Format JSON belum lengkap atau ada tanda kutip/koma yang kurang.</small>
   {/if}
   {#if credentialHint}
     <small class="mt-1 block font-mono text-[11px] text-ink-muted">{credentialHint}</small>
   {/if}
   {#if field.hint}
-    <small class="mt-1 block text-[11px] text-ink-muted">{field.hint}</small>
+    <small class="mt-1 block text-[11px] leading-relaxed text-ink-muted">{field.hint}</small>
   {/if}
 </label>

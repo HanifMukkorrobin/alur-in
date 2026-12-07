@@ -1,13 +1,12 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import {
-    Background,
-    BackgroundVariant,
     Controls,
     SvelteFlow,
     useNodesInitialized,
     useSvelteFlow,
     type Edge,
+    type EdgeTypes,
     type NodeTypes,
   } from '@xyflow/svelte';
   import { api } from '../api.ts';
@@ -24,8 +23,11 @@
     type ValidationError,
     type Workflow,
   } from '../catalog.ts';
+  import AlurEdge from './AlurEdge.svelte';
   import AlurNode from './AlurNode.svelte';
+  import GuideDialog from './GuideDialog.svelte';
   import Icon from './Icon.svelte';
+  import KnowledgeDialog from './KnowledgeDialog.svelte';
   import Panel from './Panel.svelte';
   import Sidebar from './Sidebar.svelte';
   import { applyExecutionEvent, createExecutionSocket, type ExecutionEvent, type ExecutionSocket } from '../ws.ts';
@@ -35,11 +37,12 @@
       nodes: wf.nodes.map((n, i) => ({
         id: n.id,
         type: 'alur',
-        position: n.position ?? { x: 80 + i * 240, y: 120 },
+        position: n.position ?? { x: 80 + i * 260, y: 140 },
         data: { type: n.type, params: n.params },
       })),
       edges: wf.connections.map((c, i) => ({
         id: `e${i}-${c.from}-${c.output}-${c.to}`,
+        type: 'alur',
         source: c.from,
         sourceHandle: c.output,
         target: c.to,
@@ -61,15 +64,16 @@
   }
 
   const nodeTypes: NodeTypes = { alur: AlurNode as unknown as NodeTypes[string] };
+  const edgeTypes: EdgeTypes = { alur: AlurEdge as unknown as EdgeTypes[string] };
 
   const execMessage = (e: Execution) =>
     e.status === 'running'
-      ? 'Menjalankan…'
+      ? 'Alur sedang berjalan…'
       : e.status === 'success'
-        ? 'Execution sukses'
+        ? 'Alur selesai dijalankan dengan sukses'
         : e.status === 'waiting'
-          ? 'Execution menunggu approval'
-          : `Execution gagal: ${e.error}`;
+          ? 'Alur berhenti sebentar menunggu persetujuan Anda'
+          : `Alur terhenti karena kendala: ${e.error}`;
 
   const toSummary = (e: Execution): ExecutionSummary => ({
     id: e.id,
@@ -117,6 +121,8 @@
   let confirmDelete = $state(false);
   let leftDrawer = $state(false);
   let rightDrawer = $state(false);
+  let guideOpen = $state(false);
+  let knowledgeOpen = $state(false);
   let ws = $state.raw<ExecutionSocket | null>(null);
 
   let lastSerialized = '';
@@ -132,6 +138,7 @@
   }
 
   const errorNodes = $derived(new Set(errors.flatMap((e) => (e.node ? [e.node] : []))));
+  const stepIndexMap = $derived(new Map(nodes.map((n, i) => [n.id, i + 1])));
 
   setCanvasView({
     get exec() {
@@ -142,6 +149,9 @@
     },
     get workflowId() {
       return workflowId;
+    },
+    get stepIndexMap() {
+      return stepIndexMap;
     },
   });
 
@@ -163,6 +173,7 @@
   const runningNodeId = $derived(
     exec?.status === 'running' ? Object.keys(exec.nodes).find((nid) => exec?.nodes[nid].status === 'running') : undefined,
   );
+  const waitingNodeId = $derived(exec ? findWaitingApprovalNode(exec) : undefined);
   const isRunning = $derived(busy || exec?.status === 'running');
   const showStatusStrip = $derived(errors.length > 0 || Boolean(message) || Boolean(exec));
 
@@ -171,7 +182,7 @@
     if (r.status !== 200 || !Array.isArray(r.data)) {
       workflowsFailed = true;
       message =
-        r.status === 0 ? 'Engine tidak terjangkau: gagal memuat daftar Workflow' : `Gagal memuat daftar Workflow (HTTP ${r.status})`;
+        r.status === 0 ? 'Server engine belum aktif: gagal memuat daftar Workflow' : `Gagal memuat daftar Workflow (HTTP ${r.status})`;
       return null;
     }
     workflows = r.data;
@@ -268,7 +279,7 @@
           }
           if (exec?.id === ev.executionId) {
             exec = null;
-            message = 'Execution dihapus';
+            message = 'Riwayat execution dihapus';
           }
           eventBuffer.delete(ev.executionId);
           return;
@@ -294,7 +305,7 @@
             if (waitNode) selectNodeFromPanel(waitNode);
             message = execMessage(next);
           } else if (ev.type === 'execution.finished') {
-            message = next.parentExecutionId ? `${execMessage(next)} · Execution induk juga diperbarui` : execMessage(next);
+            message = next.parentExecutionId ? `${execMessage(next)} · Alur induk ikut diperbarui` : execMessage(next);
           }
         } else if (
           ev.type === 'node.started' ||
@@ -328,7 +339,6 @@
     ws?.setExecution(exec?.id ?? null);
   });
 
-  // Segarkan daftar nama key `.env` saat jendela kembali aktif.
   $effect(() => {
     const id = workflowId;
     if (!id) return;
@@ -337,17 +347,35 @@
     return () => window.removeEventListener('focus', onFocus);
   });
 
-  // Jalankan fitView sekali saat Workflow pertama kali terbuka & Node selesai diukur.
   $effect(() => {
     const id = workflowId;
     const ready = nodesInitialized.current;
     if (!id || !ready || fittedForId === id) return;
     fittedForId = id;
-    const raf = requestAnimationFrame(() => void fitView({ padding: 0.16, maxZoom: 1 }));
-    return () => cancelAnimationFrame(raf);
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const xs = nodes.map((n) => n.position.x);
+        const spanX = xs.length ? Math.max(...xs) - Math.min(...xs) : 0;
+        const triggerNode = nodes.find((n) => CATALOG[n.data.type].trigger) ?? nodes[0];
+        if (spanX > 950 && triggerNode) {
+          const isMobile = window.innerWidth < 640;
+          void setCenter(
+            triggerNode.position.x + (isMobile ? 155 : 350),
+            triggerNode.position.y + 40,
+            { zoom: isMobile ? 0.68 : 0.78, duration: 0 },
+          );
+        } else {
+          void fitView({ padding: 0.2, maxZoom: 1 });
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   });
 
-  // Peringatkan sebelum menutup tab jika ada perubahan belum disimpan.
   $effect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -355,7 +383,7 @@
     return () => window.removeEventListener('beforeunload', warn);
   });
 
-  // Sinkronkan kelas CSS edge (`has-error`, `edge-active`, `edge-skipped`) tanpa memicu loop reaktivitas.
+  // Sinkronkan kelas CSS edge (`has-error`, `edge-active`, `edge-running`, `edge-skipped`) tanpa loop reaktivitas.
   $effect(() => {
     const errEdgeSet = new Set(errors.flatMap((e) => (e.edgeId ? [e.edgeId] : [])));
     const currentExec = exec;
@@ -364,6 +392,7 @@
     const nextEdges = currentEdges.map((e) => {
       let nextClass: string | undefined = undefined;
       let nextAnimated = false;
+      let nextRunning = false;
       if (errEdgeSet.has(e.id)) {
         nextClass = 'has-error';
         nextAnimated = true;
@@ -377,13 +406,15 @@
         } else if (srcRun?.status === 'success' && tgtRun?.status === 'running') {
           nextClass = 'edge-running';
           nextAnimated = true;
+          nextRunning = true;
         } else if (srcRun?.status === 'success') {
           nextClass = 'edge-active';
         }
       }
-      if (e.class !== nextClass || Boolean(e.animated) !== nextAnimated) {
+      const prevRunning = Boolean((e.data as { running?: boolean } | undefined)?.running);
+      if (e.class !== nextClass || Boolean(e.animated) !== nextAnimated || prevRunning !== nextRunning || e.type !== 'alur') {
         changed = true;
-        return { ...e, class: nextClass, animated: nextAnimated };
+        return { ...e, type: 'alur', class: nextClass, animated: nextAnimated, data: { ...e.data, running: nextRunning } };
       }
       return e;
     });
@@ -404,7 +435,7 @@
     show({ name: id, nodes: [{ id: 'mulai', type: 'manualTrigger', params: {} }], connections: [] }, id, false);
     executions = [];
     void refreshCredentials(id);
-    message = 'Workflow baru, belum disimpan';
+    message = 'Alur baru dibuat (belum disimpan)';
   }
 
   async function remove() {
@@ -448,7 +479,7 @@
       lastSerialized = serialized;
       savedSerialized = serialized;
       errors = [];
-      message = 'Tersimpan';
+      message = 'Perubahan tersimpan';
       void refreshWorkflows();
       void refreshCredentials(workflowId);
       return true;
@@ -458,7 +489,7 @@
         ? r.data.errors
         : [{ message: (r.data as { error?: string } | undefined)?.error ?? `HTTP ${r.status}` }];
     errors = errs.map((e) => ({ ...e, edgeId: e.connection === undefined ? undefined : edges[e.connection]?.id }));
-    message = `Tidak valid: ${errs.length} error`;
+    message = `Ada ${errs.length} bagian yang perlu diperbaiki sebelum dijalankan`;
     return false;
   }
 
@@ -466,7 +497,7 @@
     try {
       JSON.parse(runInput || '{}');
     } catch {
-      message = 'Input run harus JSON';
+      message = 'Format Input Run harus JSON yang valid';
       return;
     }
     busy = true;
@@ -474,7 +505,7 @@
       if (!(await save())) return;
       const seq = ++execSeq;
       const useAsync = Boolean(ws?.isConnected());
-      message = 'Menjalankan…';
+      message = 'Memulai alur…';
       const r = await api.run(workflowId!, runInput, { async: useAsync });
       if (seq !== execSeq) return;
       if (r.status === 0) {
@@ -517,9 +548,9 @@
     exec = next;
     executions = upsertExecutionSummary(executions, toSummary(next));
     if (next.status === 'running') {
-      message = 'Melanjutkan…';
+      message = 'Melanjutkan alur…';
     } else {
-      message = next.parentExecutionId ? `${execMessage(next)} · Execution induk juga diperbarui` : execMessage(next);
+      message = next.parentExecutionId ? `${execMessage(next)} · Alur induk ikut diperbarui` : execMessage(next);
       void refreshExecutions(next.workflowId);
     }
   }
@@ -532,13 +563,13 @@
     }
     if (r.status !== 204 && r.status !== 404) {
       const detail = (r.data as { error?: string } | undefined)?.error;
-      message = `Gagal menghapus Execution${detail ? `: ${detail}` : ` (HTTP ${r.status})`}`;
+      message = `Gagal menghapus riwayat${detail ? `: ${detail}` : ` (HTTP ${r.status})`}`;
       return;
     }
     executions = executions.filter((x) => x.id !== id);
     if (exec?.id === id) {
       exec = null;
-      message = 'Execution dihapus';
+      message = 'Riwayat execution dihapus';
     }
   }
 
@@ -556,7 +587,7 @@
     if (exec && (exec.status === 'success' || exec.status === 'failed')) {
       exec = null;
     }
-    message = `${r.data.deleted} riwayat Execution dihapus`;
+    message = `${r.data.deleted} riwayat berhasil dihapus`;
     void refreshExecutions(workflowId);
   }
 
@@ -584,7 +615,7 @@
       exec = targetExec;
       const waitNode = findWaitingApprovalNode(targetExec);
       if (waitNode) selectNodeFromPanel(waitNode);
-      message = `Overlay execution ${new Date(targetExec.startedAt).toLocaleTimeString('id-ID')}`;
+      message = `Menampilkan hasil riwayat pukul ${new Date(targetExec.startedAt).toLocaleTimeString('id-ID')}`;
     } else {
       message = `Gagal memuat Execution (HTTP ${r.status})`;
     }
@@ -594,17 +625,24 @@
     let n = 1;
     while (nodes.some((x) => x.id === `${type}-${n}`)) n++;
     const id = `${type}-${n}`;
+    const lastNode = nodes[nodes.length - 1];
+    const nextPos = lastNode
+      ? { x: Math.round(lastNode.position.x + 280), y: Math.round(lastNode.position.y) }
+      : { x: 140, y: 200 };
     nodes = [
       ...nodes.map((x) => ({ ...x, selected: false })),
       {
         id,
         type: 'alur',
-        position: { x: 140 + nodes.length * 36, y: 240 + nodes.length * 28 },
+        position: nextPos,
         data: { type, params: structuredClone(CATALOG[type].defaults) },
         selected: true,
       },
     ];
     selectedId = id;
+    requestAnimationFrame(() => {
+      void setCenter(nextPos.x + 120, nextPos.y + 60, { zoom: 1, duration: 240 });
+    });
   }
 
   function focusNode(id: string) {
@@ -612,7 +650,7 @@
     selectedId = id;
     const target = getNode(id);
     if (target) {
-      void setCenter(target.position.x + 110, target.position.y + 45, { zoom: 1, duration: 220 });
+      void setCenter(target.position.x + 120, target.position.y + 60, { zoom: 1, duration: 240 });
     }
   }
 
@@ -631,7 +669,7 @@
         leftDrawer = false;
         rightDrawer = false;
       }}
-      class="fixed inset-0 z-20 bg-pine-950/35 lg:hidden"
+      class="fixed inset-0 z-20 bg-pine-950/40 backdrop-blur-[1px] transition-opacity lg:hidden"
     ></button>
   {/if}
 
@@ -649,50 +687,116 @@
     onOpenExecution={openExecution}
     onDeleteExecution={deleteExecution}
     onClearExecutions={clearExecutions}
-    knowledgeCount={collections.length}
-    onKnowledgeChanged={() => void refreshCollections()}
   />
 
   <main class="flex min-w-0 flex-1 flex-col">
     {#if workflowId}
-      <header class="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-2.5 sm:gap-3 sm:px-4">
+      <header class="flex h-[60px] shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 sm:gap-3 sm:px-5">
         <div class="flex min-w-0 flex-1 items-center gap-2">
           <button
             type="button"
             onclick={() => (leftDrawer = true)}
             aria-label="Buka daftar Workflow"
-            class="rounded-[5px] border border-border-strong p-1.5 text-ink hover:bg-canvas lg:hidden"
+            class="rounded-[8px] border border-border-strong p-1.5 text-ink hover:bg-canvas lg:hidden"
           >
             <Icon icon="lucide:panel-left" class="size-4" />
           </button>
 
           <input
-            class="min-w-0 max-w-[240px] flex-1 rounded-[5px] border border-border bg-surface-subtle px-2.5 py-1 text-[14px] font-semibold text-ink focus:border-pine-800 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-pine-800/30"
+            class="min-w-[140px] max-w-[260px] flex-1 rounded-[8px] border border-border bg-surface-subtle px-3 py-1.5 text-[14px] font-bold text-ink transition-all focus:border-transit focus:bg-surface focus:outline-none focus:ring-2 focus:ring-transit/25 sm:min-w-[215px]"
             value={name}
             oninput={(e) => (name = e.currentTarget.value)}
             aria-label="Nama workflow"
           />
 
-          <span class="hidden rounded border border-border bg-canvas px-2 py-0.5 font-mono text-[11px] text-ink-muted sm:inline-block">
-            {workflowId}
-          </span>
+          <button
+            type="button"
+            onclick={() => {
+              if (waitingNodeId) focusNode(waitingNodeId);
+              else if (errors[0]?.node) focusNode(errors[0].node);
+              else rightDrawer = true;
+            }}
+            class="hidden shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors xl:inline-flex {errors.length > 0
+              ? 'border-fail/35 bg-[#FEF2F2] text-fail'
+              : exec?.status === 'running'
+                ? 'border-[#BAE6FD] bg-[#E0F2FE] text-[#0369A1]'
+                : exec?.status === 'waiting'
+                  ? 'border-[#99F6E4] bg-[#CCFBF1] text-[#0F766E]'
+                  : exec?.status === 'success'
+                    ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#15803D]'
+                    : exec?.status === 'failed'
+                      ? 'border-[#FECACA] bg-[#FEE2E2] text-[#B91C1C]'
+                      : dirty
+                        ? 'border-[#FDE68A] bg-[#FEF3C7] text-[#92400E]'
+                        : 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'}"
+          >
+            <span
+              class="size-2 rounded-full {errors.length > 0 || exec?.status === 'failed'
+                ? 'bg-fail'
+                : exec?.status === 'running'
+                  ? 'bg-transit'
+                  : exec?.status === 'waiting'
+                    ? 'bg-[#0F766E]'
+                    : dirty
+                      ? 'bg-[#D97706]'
+                      : 'bg-[#16A34A]'}"
+            ></span>
+            <span>
+              {errors.length > 0
+                ? `${errors.length} Error`
+                : exec?.status === 'running'
+                  ? 'Berjalan…'
+                  : exec?.status === 'waiting'
+                    ? 'Persetujuan'
+                    : exec?.status === 'success'
+                      ? `Selesai (${exec.output.length})`
+                      : exec?.status === 'failed'
+                        ? 'Terhenti'
+                        : dirty
+                          ? 'Belum Disimpan'
+                          : 'Siap'}
+            </span>
+          </button>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onclick={() => (knowledgeOpen = true)}
+            aria-haspopup="dialog"
+            title="Kelola Dokumen Knowledge"
+            class="hidden items-center gap-1.5 rounded-full border border-border-strong bg-surface px-2.5 py-1.5 text-[12px] font-bold text-ink transition-all hover:border-transit hover:text-transit active:scale-[0.98] md:inline-flex"
+          >
+            <Icon icon="lucide:database" class="size-3.5 text-[#047857]" />
+            <span>Knowledge</span>
+            <span class="rounded-full bg-surface-subtle px-1.5 font-mono text-[10px] text-ink-muted">{collections.length}</span>
+          </button>
+
+          <button
+            type="button"
+            onclick={() => (guideOpen = true)}
+            aria-haspopup="dialog"
+            title="Panduan Penggunaan"
+            class="hidden items-center gap-1.5 rounded-full border border-border-strong bg-surface px-2.5 py-1.5 text-[12px] font-bold text-ink transition-all hover:border-transit hover:text-transit active:scale-[0.98] sm:inline-flex"
+          >
+            <Icon icon="lucide:book-open" class="size-3.5 text-transit" />
+            <span>Panduan</span>
+          </button>
+
           {#if confirmDelete}
-            <div class="flex items-center gap-1 rounded-[5px] border border-fail/35 bg-[#FEF2F2] px-1.5 py-1">
+            <div class="animate-panel-enter flex items-center gap-1.5 rounded-full border border-fail/35 bg-[#FEF2F2] px-2.5 py-1">
               <button
                 type="button"
                 onclick={remove}
                 disabled={busy}
-                class="rounded bg-fail px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#B91C1C]"
+                class="rounded-full bg-fail px-2.5 py-0.5 text-[11px] font-bold text-white hover:bg-[#B91C1C]"
               >
                 Yakin hapus?
               </button>
               <button
                 type="button"
                 onclick={() => (confirmDelete = false)}
-                class="rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-muted hover:text-ink"
+                class="rounded-full px-2 py-0.5 text-[11px] font-semibold text-ink-muted hover:text-ink"
               >
                 Batal
               </button>
@@ -703,10 +807,10 @@
               onclick={() => (confirmDelete = true)}
               disabled={busy}
               aria-label="Hapus"
-              class="inline-flex items-center gap-1.5 rounded-[5px] border border-border-strong bg-surface px-2 py-1.5 text-[13px] font-medium text-ink transition-colors hover:border-fail/50 hover:text-fail sm:px-2.5"
+              title="Hapus alur ini"
+              class="inline-flex items-center justify-center rounded-full border border-border-strong bg-surface p-2 text-ink-muted transition-all hover:border-fail/50 hover:text-fail active:scale-[0.98]"
             >
               <Icon icon="lucide:trash" class="size-3.5" />
-              <span class="hidden sm:inline">Hapus</span>
             </button>
           {/if}
 
@@ -715,12 +819,12 @@
             onclick={save}
             disabled={busy}
             aria-label={dirty ? 'Simpan (ada perubahan)' : 'Simpan'}
-            class="inline-flex items-center gap-1.5 rounded-[5px] border border-border-strong bg-surface px-2.5 py-1.5 text-[13px] font-semibold text-ink transition-colors hover:border-pine-800 hover:bg-surface-subtle disabled:opacity-50 sm:px-3"
+            class="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3 py-1.5 text-[13px] font-bold text-ink transition-all hover:border-transit hover:text-transit active:scale-[0.98] disabled:opacity-50 sm:px-3.5"
           >
             <Icon icon="lucide:save" class="size-3.5" />
             <span class="hidden sm:inline">Simpan</span>
             {#if dirty}
-              <span class="size-1.5 rounded-full bg-coral"></span>
+              <span class="size-2 rounded-full bg-[#D97706]"></span>
             {/if}
           </button>
 
@@ -729,7 +833,7 @@
             type="button"
             onclick={run}
             disabled={isRunning}
-            class="inline-flex items-center gap-1.5 rounded-[5px] bg-coral px-3 py-1.5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-coral-hover disabled:opacity-60 sm:px-3.5"
+            class="inline-flex items-center gap-1.5 rounded-full bg-transit px-3.5 py-1.5 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(2,132,199,0.28)] transition-all hover:bg-transit-hover active:scale-[0.98] disabled:opacity-60 sm:px-4"
           >
             <Icon icon={isRunning ? 'lucide:loader-circle' : 'lucide:play'} class="size-3.5 {isRunning ? 'animate-spin' : ''}" />
             {isRunning ? 'Menjalankan…' : 'Jalankan'}
@@ -739,7 +843,7 @@
             type="button"
             onclick={() => (rightDrawer = true)}
             aria-label="Buka panel inspektor"
-            class="rounded-[5px] border border-border-strong p-1.5 text-ink hover:bg-canvas lg:hidden"
+            class="rounded-[8px] border border-border-strong p-1.5 text-ink hover:bg-canvas lg:hidden"
           >
             <Icon icon="lucide:panel-right" class="size-4" />
           </button>
@@ -747,38 +851,46 @@
       </header>
 
       {#if showStatusStrip}
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-3 py-1.5 text-[12px] transition-opacity duration-200 ease-out sm:px-4">
+        <div class="animate-panel-enter flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-3 py-2 text-[12px] sm:px-5">
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             {#if errors.length > 0}
-              <span class="inline-flex items-center gap-1.5 rounded border border-fail/35 bg-[#FEF2F2] px-2 py-0.5 font-medium text-fail">
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-fail/35 bg-[#FEF2F2] px-3 py-0.5 font-bold text-fail">
                 <Icon icon="lucide:circle-exclamation-point" class="size-3.5 shrink-0" />
-                <span>Tidak valid: {errors.length} error</span>
+                <span>{errors.length} bagian perlu diperbaiki</span>
               </span>
             {/if}
             {#if execShapeMismatch}
-              <span class="inline-flex items-center gap-1.5 rounded border border-[#FDE68A] bg-[#FEF3C7] px-2 py-0.5 font-medium text-[#92400E]">
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-[#FDE68A] bg-[#FEF3C7] px-3 py-0.5 font-bold text-[#92400E]">
                 <Icon icon="lucide:triangle-alert" class="size-3.5 shrink-0" />
-                <span>Execution memakai versi Workflow berbeda</span>
+                <span>Hasil ini memakai versi alur sebelumnya</span>
               </span>
             {/if}
             {#if exec}
               <span
-                class="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums transition-colors duration-200 ease-out {exec.status ===
+                class="inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-bold tabular-nums transition-colors duration-200 {exec.status ===
                 'running'
-                  ? 'border-[#FED7AA] bg-[#FFEDD5] text-[#9A3412]'
+                  ? 'border-[#BAE6FD] bg-[#E0F2FE] text-[#0369A1]'
                   : exec.status === 'success'
-                    ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#166534]'
+                    ? 'border-[#BBF7D0] bg-[#DCFCE7] text-[#15803D]'
                     : exec.status === 'failed'
-                      ? 'border-[#FECACA] bg-[#FEE2E2] text-[#991B1B]'
+                      ? 'border-[#FECACA] bg-[#FEE2E2] text-[#B91C1C]'
                       : exec.status === 'waiting'
-                        ? 'border-[#99F6E4] bg-[#CCFBF1] text-[#115E59]'
+                        ? 'border-[#99F6E4] bg-[#CCFBF1] text-[#0F766E]'
                         : 'border-border bg-canvas text-ink-muted'}"
               >
                 {#if exec.status === 'running'}
                   <Icon icon="lucide:loader-circle" class="size-3 animate-spin" />
+                  <span>Berjalan{runningNodeId ? ` · langkah ${runningNodeId}` : '…'}</span>
+                {:else if exec.status === 'success'}
+                  <Icon icon="lucide:circle-check" class="size-3" />
+                  <span>Selesai · {exec.output.length} hasil</span>
+                {:else if exec.status === 'failed'}
+                  <Icon icon="lucide:circle-x" class="size-3" />
+                  <span>Gagal</span>
+                {:else if exec.status === 'waiting'}
+                  <Icon icon="lucide:user-check" class="size-3" />
+                  <span>Menunggu Persetujuan</span>
                 {/if}
-                Execution: {exec.status}
-                {runningNodeId ? ` (${runningNodeId})` : ` · ${exec.output.length} item`}
                 <button
                   type="button"
                   onclick={() => {
@@ -786,11 +898,21 @@
                     if (errors.length === 0) message = '';
                   }}
                   aria-label="Tutup overlay Execution"
-                  class="ml-0.5 rounded p-0.5 hover:bg-black/10"
+                  class="ml-0.5 rounded-full p-0.5 hover:bg-black/10"
                 >
                   <Icon icon="lucide:x" class="size-3" />
                 </button>
               </span>
+            {/if}
+            {#if waitingNodeId}
+              <button
+                type="button"
+                onclick={() => focusNode(waitingNodeId)}
+                class="inline-flex items-center gap-1 rounded-full bg-[#0F766E] px-3 py-0.5 text-[11px] font-bold text-white transition-all hover:bg-[#115E59] active:scale-[0.97]"
+              >
+                Putuskan Sekarang
+                <Icon icon="lucide:arrow-right" class="size-3" />
+              </button>
             {/if}
             {#if message && errors.length === 0}
               <span class="truncate font-medium text-ink-muted">{message}</span>
@@ -804,57 +926,80 @@
           bind:nodes
           bind:edges
           {nodeTypes}
-          onbeforeconnect={(c) => ({ ...c, id: `e-${crypto.randomUUID()}` })}
+          {edgeTypes}
+          defaultEdgeOptions={{ type: 'alur' }}
+          onbeforeconnect={(c) => ({ ...c, type: 'alur', id: `e-${crypto.randomUUID()}` })}
           onnodedragstart={() => (dragging = true)}
           onnodedragstop={() => (dragging = false)}
           onselectionchange={({ nodes: sel }) => {
             selectedId = sel.length === 1 ? sel[0].id : null;
           }}
           colorMode="light"
-          minZoom={0.25}
+          minZoom={0.2}
           fitView
+          fitViewOptions={{ padding: 0.2, minZoom: 0.65, maxZoom: 1 }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} patternColor="#C8CEC3" />
           <Controls showLock={false} />
         </SvelteFlow>
 
-        <div class="pointer-events-none absolute bottom-3 left-14 hidden items-center gap-3 rounded-[5px] border border-border bg-surface/95 px-3 py-1.5 font-mono text-[11px] text-ink-muted shadow-xs sm:flex">
-          <span class="tabular-nums">
-            {nodes.length} Node · {edges.length} Connection
+        {#if nodes.length <= 1}
+          <div class="animate-panel-enter pointer-events-none absolute inset-x-0 top-4 z-10 flex justify-center px-4">
+            <div class="pointer-events-auto flex flex-wrap items-center gap-2 rounded-full border border-[#BAE6FD] bg-surface/95 px-4 py-2 text-[12px] shadow-sm">
+              <Icon icon="lucide:sparkles" class="size-4 text-transit" />
+              <span class="font-semibold text-ink">
+                Tips: Tambah langkah dari menu kiri, tarik garis dari titik kanan kartu ke kartu berikutnya, lalu klik <b>Jalankan</b>.
+              </span>
+            </div>
+          </div>
+        {/if}
+
+        <div class="absolute bottom-3 left-14 z-10 flex items-center gap-2 rounded-full border border-border bg-surface/95 px-3 py-1.5 text-[11px] font-semibold text-ink-muted shadow-sm sm:gap-2.5 sm:px-3.5">
+          <span class="font-mono tabular-nums">
+            {nodes.length} Langkah<span class="hidden sm:inline"> · {edges.length} Jalur</span>
           </span>
           {#if exec}
-            <span class="flex items-center gap-2.5 border-l border-border pl-3">
+            <span class="hidden items-center gap-2.5 border-l border-border pl-2.5 sm:flex">
               <span class="inline-flex items-center gap-1 text-ok">
-                <span class="inline-block h-0.5 w-3 bg-ok"></span> Aktif
+                <span class="inline-block h-0.5 w-3 rounded bg-[#16A34A]"></span> Dilewati Data
               </span>
-              <span class="inline-flex items-center gap-1 text-[#475569]">
-                <span class="inline-block h-0.5 w-3 border-t-2 border-dashed border-[#475569]"></span> Skipped
+              <span class="inline-flex items-center gap-1 text-[#64748B]">
+                <span class="inline-block h-0.5 w-3 border-t-2 border-dashed border-[#94A3B8]"></span> Tidak Terpakai
               </span>
             </span>
           {/if}
+          <button
+            type="button"
+            onclick={() => void fitView({ padding: 0.16, minZoom: 0.2, maxZoom: 1, duration: 260 })}
+            class="inline-flex items-center gap-1 border-l border-border pl-2 font-bold text-transit transition-colors hover:text-transit-hover sm:pl-2.5"
+          >
+            <Icon icon="lucide:maximize-2" class="size-3" />
+            <span>Paskan Layar</span>
+          </button>
         </div>
       </div>
     {:else}
       <div class="flex flex-1 flex-col items-center justify-center p-6 text-center">
-        <header class="absolute inset-x-0 top-0 flex h-14 items-center justify-between border-b border-border bg-surface px-4 lg:hidden">
+        <header class="absolute inset-x-0 top-0 flex h-[60px] items-center justify-between border-b border-border bg-surface px-4 lg:hidden">
           <button
             type="button"
             onclick={() => (leftDrawer = true)}
             aria-label="Buka daftar Workflow"
-            class="inline-flex items-center gap-1.5 rounded-[5px] border border-border-strong px-2.5 py-1 text-[13px] font-medium text-ink"
+            class="inline-flex items-center gap-1.5 rounded-full border border-border-strong px-3 py-1 text-[13px] font-bold text-ink"
           >
             <Icon icon="lucide:panel-left" class="size-4" />
-            Workflow
+            Daftar Alur
           </button>
         </header>
-        <div class="max-w-sm rounded-[8px] border border-border bg-surface p-6 shadow-xs">
-          <Icon icon="lucide:workflow" class="mx-auto size-8 text-pine-900" />
-          <h1 class="mt-3 text-[16px] font-bold text-ink">Belum ada Workflow aktif</h1>
-          <p class="mt-1 text-[13px] text-ink-muted">
-            Pilih Workflow di sidebar kiri, atau buat Workflow baru untuk mulai merakit Node dan menguji Execution.
+        <div class="animate-panel-enter max-w-md rounded-[16px] border border-border bg-surface p-7 shadow-sm">
+          <span class="mx-auto flex size-12 items-center justify-center rounded-[14px] bg-transit-soft text-transit">
+            <Icon icon="lucide:route" class="size-6" />
+          </span>
+          <h1 class="mt-4 text-[18px] font-extrabold text-ink">Selamat Datang di alur-in</h1>
+          <p class="mt-1.5 text-[13px] leading-relaxed text-ink-muted">
+            Pilih salah satu alur kerja di sebelah kiri, atau klik <b class="text-ink">Buat Baru</b> untuk menyusun langkah otomatis Anda langkah demi langkah.
           </p>
           {#if message}
-            <p role="status" class="mt-3 text-[13px] font-medium text-ink">{message}</p>
+            <p role="status" class="mt-3 rounded-[8px] bg-surface-subtle px-3 py-2 text-[12px] font-semibold text-ink">{message}</p>
           {/if}
         </div>
       </div>
@@ -885,4 +1030,6 @@
       onDeleteExecution={deleteExecution}
     />
   {/if}
+  <KnowledgeDialog open={knowledgeOpen} onClose={() => (knowledgeOpen = false)} onChanged={() => void refreshCollections()} />
+  <GuideDialog open={guideOpen} onClose={() => (guideOpen = false)} />
 </div>
